@@ -231,7 +231,12 @@ export function DrawerCapabilitiesTab({ model }: { model: ManageModel }) {
                   placeholder={placeholder}
                   disabled={saving}
                   value={draft[key]}
-                  onChange={e => setDraft(prev => ({ ...prev, [key]: e.currentTarget.value }))}
+                  onChange={e => {
+                    // 必须先取值再进 updater：React 可能把 updater 推迟到渲染阶段执行，
+                    // 那时事件的 currentTarget 已被置空，惰性读取会让整页白屏。
+                    const value = e.currentTarget.value
+                    setDraft(prev => ({ ...prev, [key]: value }))
+                  }}
                   onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); void saveCaps() } }}
                 />
                 <span className='text-[11px] text-muted-foreground'>
