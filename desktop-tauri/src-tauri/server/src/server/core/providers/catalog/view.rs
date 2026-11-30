@@ -259,12 +259,13 @@ fn push_managed_model(
         .unwrap_or_default();
     models.push(json!({
         "id": id, "name": item.get("name"), "credits": item.get("credits"),
-        // 模型的中文简介（上游 `/v3/config` 清单里的 `descriptionZh`）。
-        // 键名归一成 `description`：这是**给界面显示的简介**，前端不必知道
-        // 上游那一长串字段名，将来上游换字段也只改这一处。
-        // 只有部分家给这个字段（WorkBuddy 两个地区、Qoder 有；Cline / Trae
-        // 的清单没有），缺失时为 null，界面显示空。
-        "description": item.get("descriptionZh"),
+        // 模型简介：上游清单里的 `descriptionZh` 优先，缺失时回退通用
+        // `description`（小浣熊把上游 `display_description` 写成这个键；
+        // 内置 Codex 订阅也用它）。键名归一成 `description`：这是**给界面
+        // 显示的简介**，前端不必知道上游那一长串字段名，将来上游换字段也
+        // 只改这一处。WorkBuddy 两个地区、Qoder 有 `descriptionZh`；Cline /
+        // Trae / QuWork 两个键都没有，缺失时为 null，界面显示空。
+        "description": item.get("descriptionZh").or_else(|| item.get("description")),
         "isDefault": item.get("isDefault").and_then(Value::as_bool).unwrap_or(false),
         "provider": provider, "providerLabel": super::super::label_of(provider),
         "source": source, "enabled": enabled, "aliases": aliases,
