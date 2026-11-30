@@ -17,6 +17,14 @@ pub struct RoutingMember {
     pub model: String,
     pub included: bool,
     pub accounts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_order_mode: Option<super::AccountOrderMode>,
+}
+
+impl RoutingMember {
+    pub fn order_mode(&self) -> super::AccountOrderMode {
+        self.account_order_mode.unwrap_or(super::AccountOrderMode::FollowGroup)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -35,6 +43,8 @@ pub struct RoutingGroup {
     /// 会话内档粘滞时长（分钟）；缺失 = 继承全局默认。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sticky_session_ttl_minutes: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<String>,
     pub members: Vec<RoutingMember>,
 }
 
@@ -48,6 +58,9 @@ impl RoutingGroup {
         if let Some(minutes) = self.sticky_session_ttl_minutes {
             base.sticky_session_ttl_minutes = minutes;
         }
+        if let Some(priority) = &self.priority {
+            base.priority = super::RoutingPriority::from_id(priority);
+        }
         base
     }
 
@@ -59,7 +72,8 @@ impl RoutingGroup {
         RoutingProfile { provider_scope: Some(super::RoutingProviderScope::Selected), providers,
             strategy: Some(self.strategy.clone()), sticky: Some(self.sticky.clone()),
             sticky_ttl_minutes: self.sticky_ttl_minutes,
-            sticky_session_ttl_minutes: self.sticky_session_ttl_minutes, ..Default::default() }
+            sticky_session_ttl_minutes: self.sticky_session_ttl_minutes,
+            priority: self.priority.clone(), ..Default::default() }
     }
 }
 

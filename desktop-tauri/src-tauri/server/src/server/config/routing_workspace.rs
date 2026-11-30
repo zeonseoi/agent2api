@@ -10,7 +10,13 @@ use super::{RoutingProfile, RoutingProfiles, CONFIG, CONFIG_UPDATE_LOCK};
 use crate::server::core::{account_order, account_store::store::AccountStore, routing, routing_scope};
 
 pub fn revision(profile: &RoutingProfile, settings: super::RoutingSettings, customized: bool) -> String {
-    let value = json!({ "profile": profile, "strategy": settings.strategy.as_str(), "sticky": settings.sticky.as_str(), "customized": customized });
+    let value = json!({
+        "profile": profile,
+        "strategy": settings.strategy.as_str(),
+        "sticky": settings.sticky.as_str(),
+        "priority": settings.priority.as_str(),
+        "customized": customized,
+    });
     format!("{:x}", Sha256::digest(value.to_string().as_bytes()))
 }
 
@@ -81,7 +87,9 @@ pub fn save_workspace(
                 next.routing.sticky_session_ttl_minutes = minutes;
                 next.raw.insert(super::KEY_ROUTING_STICKY_SESSION_TTL_MINUTES.into(), minutes.into());
             }
+            if let Some(priority) = profile.priority.take() { next.routing.priority = super::RoutingPriority::from_id(&priority); next.raw.insert(super::KEY_ROUTING_PRIORITY.into(), priority.into()); }
             profile.account_order.clear();
+            profile.account_order_mode.clear();
         }
         profiles.global = global;
     } else if let Some(profile) = profile { profiles.models.insert(model.to_string(), profile); }
@@ -92,7 +100,7 @@ pub fn save_workspace(
         let tx = conn.transaction()?;
         tx.execute("INSERT INTO kv(key,value) VALUES('routingProfiles',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", rusqlite::params![serialized.to_string()])?;
         if model.is_empty() {
-            for key in [super::KEY_ROUTING_STRATEGY, super::KEY_ROUTING_STICKY, super::KEY_ROUTING_STICKY_TTL_MINUTES, super::KEY_ROUTING_STICKY_SESSION_TTL_MINUTES] {
+            for key in [super::KEY_ROUTING_STRATEGY, super::KEY_ROUTING_STICKY, super::KEY_ROUTING_STICKY_TTL_MINUTES, super::KEY_ROUTING_STICKY_SESSION_TTL_MINUTES, super::KEY_ROUTING_PRIORITY] {
                 if let Some(value) = next.raw.get(key) { tx.execute("INSERT INTO kv(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", rusqlite::params![key, value.to_string()])?; }
             }
             crate::server::core::account_store::sql::apply_priorities(&tx, &priorities)?;

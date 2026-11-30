@@ -105,6 +105,7 @@ pub mod growth_claim_auto;
 pub mod growth_scheduler;
 pub mod import_ccswitch;
 pub mod key_scope;
+pub mod key_usage;
 pub mod legacy_api_key;
 pub mod limiter;
 pub mod local_direct;
