@@ -46,9 +46,9 @@ fn pack_expiry(pack: &Value) -> Option<f64> {
     Some(cycle.map_or(expiry, |cycle| expiry.min(cycle)))
 }
 
-/// WorkBuddy 每天发放的小额成长计划奖励（面额 < 10）不参与到期排序。
+/// WorkBuddy 每天发放的小额成长计划奖励（面额 ≤ 10）不参与到期排序。
 ///
-/// 这类包（`grantReason = 成长计划奖励`，实测面额 5–9 分）几天就重发一批、
+/// 这类包（`grantReason = 成长计划奖励`，实测面额 5–10 分）几天就重发一批、
 /// 到期永远最近，会把账号的到期时刻钉在「几天后」，让「到期近→远」在账号
 /// 之间失去区分度。`grantReason` 目前只有 WorkBuddy 产出（其余家没有这个
 /// 字段），按它过滤天然只影响 WorkBuddy。
@@ -56,7 +56,7 @@ fn pack_expiry(pack: &Value) -> Option<f64> {
 /// 用剩余量会把「快用完的签到包」一并排除 —— 那不是本条要处理的对象。
 fn is_small_growth_reward(pack: &Value) -> bool {
     pack.get("grantReason").and_then(Value::as_str) == Some("成长计划奖励")
-        && pack.get("total").and_then(number).is_some_and(|total| total < 10.0)
+        && pack.get("total").and_then(number).is_some_and(|total| total <= 10.0)
 }
 
 /// 到期读数：积分包、`quotaSources`、`windows` 三处任一给出截止时刻都算数
@@ -533,15 +533,16 @@ mod tests {
     #[test]
     fn small_growth_rewards_do_not_drive_expiry_order() {
         let now = 1_700_000_000_000;
-        // 小额成长包（面额 9，到期最近）+ 大额签到包（到期更晚）。
+        // 小额成长包（面额 9 / 边界值 10，到期更近）+ 大额签到包；10 分也在排除范围内。
         let (expiries, declared) = credit_expiry_facts(&json!({ "credits": [
             { "remain": 9, "total": 9, "grantReason": "成长计划奖励", "expireAt": now + 1_000 },
+            { "remain": 10, "total": 10, "grantReason": "成长计划奖励", "expireAt": now + 1_500 },
             { "remain": 100, "total": 100, "grantReason": "Buddy 加油站签到", "expireAt": now + 9_000 },
         ] }));
         assert!(declared);
         assert_eq!(expiries, vec![now + 9_000]);
 
-        // 大额成长包（面额 ≥10）照常参与；没有 grantReason 的其它家不受影响。
+        // 大额成长包（面额 >10）照常参与；没有 grantReason 的其它家不受影响。
         let (expiries, _) = credit_expiry_facts(&json!({ "credits": [
             { "remain": 50, "total": 50, "grantReason": "成长计划奖励", "expireAt": now + 2_000 },
             { "remain": 500, "total": 500, "expireAt": now + 7_000 },
