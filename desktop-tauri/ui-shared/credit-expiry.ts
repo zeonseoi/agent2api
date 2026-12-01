@@ -42,6 +42,22 @@ export function creditExpiryUnitOf(value: unknown): string {
   return unitOf(data.unit) || (Object.prototype.hasOwnProperty.call(data, 'totalLeft') ? '积分' : '')
 }
 
+/**
+ * 积分包的**可用截止时刻**：`expireAt` 与 `refreshAt` 取早者。
+ *
+ * 与网关 `account_order::pack_expiry` 同一口径：WorkBuddy 订阅基础包的
+ * `expireAt` 是账号寿命（八年后），真正代表本周期结束的是 `refreshAt`
+ * （下月 1 号）；其余包的 `refreshAt` 比 `expireAt` 晚 1 秒，取 min 不受影响。
+ * 排序已按 min 处理，账号页的展示（积分明细、7 天内到期、快到期徽标）也
+ * 必须同口径，否则会出现「排序按 12 月、显示却是 2035 年」的分叉。
+ */
+export function creditPackExpiryOf(pack: Record<string, unknown> | null | undefined): number | null {
+  const expireAt = usageNumberOrNull(pack?.expireAt)
+  if (expireAt === null || expireAt <= 0) return null
+  const refreshAt = usageNumberOrNull(pack?.refreshAt)
+  return refreshAt !== null && refreshAt > 0 ? Math.min(expireAt, refreshAt) : expireAt
+}
+
 export function expiringCreditOf(pack: Record<string, unknown>, defaultUnit: string, now = Date.now()): ExpiringCredit | null {
   if (['snapshot', 'record', 'daily', 'rolling', 'unlimited'].some(key => pack[key] === true)) return null
   const remain = usageNumberOrNull(pack.remain)
@@ -56,7 +72,7 @@ export function expiringCreditOf(pack: Record<string, unknown>, defaultUnit: str
     || (percent !== null && percent <= 0))) return null
   const startAt = usageNumberOrNull(pack.startAt)
   if (startAt !== null && startAt > now) return null
-  const expireAt = usageNumberOrNull(pack.expireAt)
+  const expireAt = creditPackExpiryOf(pack)
   if (expireAt === null || expireAt <= now || expireAt > now + CREDIT_EXPIRY_WINDOW_MS
     || !Number.isFinite(new Date(expireAt).getTime())) return null
   return { expireAt, remain, unit: unitOf(pack.unit) || defaultUnit }

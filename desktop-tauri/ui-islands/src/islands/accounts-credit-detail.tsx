@@ -55,7 +55,7 @@ import { formatTime, numberText, type UsageEntry } from './accounts-shared'
 import { creditPacksOf, snapshotReadingOf, usageUnitLabel, type UsageAggregate } from '../../../ui-shared/usage-readings'
 import {
   creditExpiryLabel, creditExpiryRatioOf, creditExpirySummaryOf, creditExpiryText, creditExpiryUnitOf,
-  expiringCreditOf, isCreditExpiringToday, type ExpiringCredit,
+  creditPackExpiryOf, expiringCreditOf, isCreditExpiringToday, type ExpiringCredit,
 } from '../../../ui-shared/credit-expiry'
 
 /** 明细里的一行（`creditRowsOf` 的产物；渲染输入与 `usageDetailOf` 的行同形） */
@@ -175,7 +175,8 @@ export function creditRowsOf(entry: UsageEntry, now = Date.now()): CreditRow[] {
       const amount = numberOrNull(pack?.amount)
       const unit = String(pack?.unit || '').trim()
       const at = numberOrNull(pack?.at)
-      const expireAt = numberOrNull(pack?.expireAt)
+      // 与排序同口径：有 refreshAt 时取 expireAt / refreshAt 的较早者（见 creditPackExpiryOf）
+      const expireAt = creditPackExpiryOf(pack)
       const value = amount === null ? '—' : `${amount > 0 ? '+' : ''}${numberText(amount)}`
       const view = unit && value !== '—' ? `${value} ${unitLabel(unit)}` : value
       const parts: string[] = []
@@ -214,7 +215,9 @@ export function creditRowsOf(entry: UsageEntry, now = Date.now()): CreditRow[] {
     const unlimited = pack?.unlimited === true
     const grantAt = numberOrNull(pack?.grantAt)
     const startAt = numberOrNull(pack?.startAt)
-    const expireAt = numberOrNull(pack?.expireAt)
+    // 与排序同口径：有 refreshAt 时取较早者 —— 体验版 expireAt 是账号寿命（八年后），
+    // 展示仍按 2035 年会和「到期近→远」的排序对不上（见 creditPackExpiryOf）。
+    const expireAt = creditPackExpiryOf(pack)
     const daily = pack?.daily === true
     const rolling = pack?.rolling === true
     const resetAt = numberOrNull(pack?.resetAt)
