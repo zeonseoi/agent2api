@@ -46,6 +46,19 @@ fn pack_expiry(pack: &Value) -> Option<f64> {
     Some(cycle.map_or(expiry, |cycle| expiry.min(cycle)))
 }
 
+/// WorkBuddy 每天发放的小额成长计划奖励（面额 < 10）不参与到期排序。
+///
+/// 这类包（`grantReason = 成长计划奖励`，实测面额 5–9 分）几天就重发一批、
+/// 到期永远最近，会把账号的到期时刻钉在「几天后」，让「到期近→远」在账号
+/// 之间失去区分度。`grantReason` 目前只有 WorkBuddy 产出（其余家没有这个
+/// 字段），按它过滤天然只影响 WorkBuddy。
+/// 门槛用 `total`（发放面额）而不是 `remain`：签到包消费到 10 分以下也很常见，
+/// 用剩余量会把「快用完的签到包」一并排除 —— 那不是本条要处理的对象。
+fn is_small_growth_reward(pack: &Value) -> bool {
+    pack.get("grantReason").and_then(Value::as_str) == Some("成长计划奖励")
+        && pack.get("total").and_then(number).is_some_and(|total| total < 10.0)
+}
+
 /// 到期读数：积分包、`quotaSources`、`windows` 三处任一给出截止时刻都算数
 /// （脚本插件可能只有后两者）。第二个返回值表示「上游声明过到期字段」，
 /// 用来区分「声明了但都已过期」与「根本不支持到期」。
@@ -64,6 +77,7 @@ fn credit_expiry_facts(usage: &Value) -> (Vec<i64>, bool) {
         let Some(expiry) = pack_expiry(pack).filter(|value| *value > 0.0) else { continue; };
         declared = true;
         if pack.get("remain").and_then(number).is_some_and(|remain| remain <= 0.0) { continue; }
+        if is_small_growth_reward(pack) { continue; }
         expiries.push(expiry as i64);
     }
     for source in usage.get("quotaSources").and_then(Value::as_array).into_iter().flatten() {
@@ -513,6 +527,32 @@ mod tests {
         assert_eq!(pack_expiry(&json!({ "expireAt": now + 8_000, "refreshAt": 0 })), Some((now + 8_000) as f64));
         assert_eq!(pack_expiry(&json!({ "expireAt": now + 8_000, "refreshAt": "" })), Some((now + 8_000) as f64));
         assert_eq!(pack_expiry(&json!({ "refreshAt": now + 8_000 })), None);
+    }
+
+    /// 小额成长计划奖励不参与到期排序，账号的到期时刻落到下一个真实包上。
+    #[test]
+    fn small_growth_rewards_do_not_drive_expiry_order() {
+        let now = 1_700_000_000_000;
+        // 小额成长包（面额 9，到期最近）+ 大额签到包（到期更晚）。
+        let (expiries, declared) = credit_expiry_facts(&json!({ "credits": [
+            { "remain": 9, "total": 9, "grantReason": "成长计划奖励", "expireAt": now + 1_000 },
+            { "remain": 100, "total": 100, "grantReason": "Buddy 加油站签到", "expireAt": now + 9_000 },
+        ] }));
+        assert!(declared);
+        assert_eq!(expiries, vec![now + 9_000]);
+
+        // 大额成长包（面额 ≥10）照常参与；没有 grantReason 的其它家不受影响。
+        let (expiries, _) = credit_expiry_facts(&json!({ "credits": [
+            { "remain": 50, "total": 50, "grantReason": "成长计划奖励", "expireAt": now + 2_000 },
+            { "remain": 500, "total": 500, "expireAt": now + 7_000 },
+        ] }));
+        assert_eq!(expiries, vec![now + 2_000, now + 7_000]);
+
+        // 消耗到 10 以下的签到包仍参与排序（按面额而非剩余过滤）。
+        let (expiries, _) = credit_expiry_facts(&json!({ "credits": [
+            { "remain": 3, "total": 100, "grantReason": "Buddy 加油站签到", "expireAt": now + 4_000 },
+        ] }));
+        assert_eq!(expiries, vec![now + 4_000]);
     }
 
     /// 路由排序要真的用上「周期结束」：两个基础包同一天发放时，按周期结束先后排。
