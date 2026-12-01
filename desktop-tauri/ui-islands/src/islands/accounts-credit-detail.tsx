@@ -93,6 +93,12 @@ export type CreditRow = {
    * 只有产出它的那一端知道它是哪一种。
    */
   amount: number | null
+  /**
+   * 生效到期时刻（`min(expireAt, refreshAt)`，与「7 天内到期」同一口径，见
+   * `creditPackExpiryOf`）；null = 没有到期概念（快照 / 每日重置 / 流水无到期）。
+   * 只用于弹层内的展示排序，不参与网关的账号/转发排序。
+   */
+  expireAt: number | null
   expiry: ExpiringCredit | null
 }
 
@@ -132,9 +138,12 @@ function unitLabel(unit: string): string {
 /**
  * 读数文档 → 明细行（没有 `credits` 数组、或数组为空 → 空数组）。
  *
- * 顺序**照后端给的那份**：各家都在后端排好了（如 Trae 按最近到期在前、WorkBuddy
- * 按套餐优先级 + 到期升序；排序口径与各自的聚合读数同源）。前端再排一次只会让两处
- * 的口径分叉。
+ * 展示顺序**统一按到期时刻从近到远**（`expireAt` 字段，已按 `min(expireAt,
+ * refreshAt)` 归一）：WorkBuddy 插件按「套餐优先级 + 到期」给后端顺序，会让
+ * 早到期的成长积分排在基础套餐后面，与「到期近→远」的观感不一致。没有到期
+ * 概念的行（快照 / 每日重置 / 流水）垫后，保持原有相对顺序。
+ * **只影响弹层展示**：网关的账号/转发排序（`account_order`）自己扫 `credits[]`
+ * 取最早到期，与数组顺序无关，所以在这里排序不会影响路由规则。
  */
 export function creditRowsOf(entry: UsageEntry, now = Date.now()): CreditRow[] {
   const defaultUnit = creditExpiryUnitOf(entry)
@@ -148,7 +157,7 @@ export function creditRowsOf(entry: UsageEntry, now = Date.now()): CreditRow[] {
     return [pack?.total, pack?.used, pack?.remain, pack?.remainingPercent]
       .some(value => numberOrNull(value) !== null)
   })
-  return packs.map(pack => {
+  const rows: CreditRow[] = packs.map(pack => {
     const snapshot = snapshotReadingOf(pack, t, numberText)
     if (snapshot) {
       const window = snapshot.daily ? t('每日重置') : null
@@ -162,6 +171,7 @@ export function creditRowsOf(entry: UsageEntry, now = Date.now()): CreditRow[] {
         spent: false,
         snapshot: true,
         amount: null,
+        expireAt: null,
         expiry: null,
       }
     }
@@ -204,6 +214,7 @@ export function creditRowsOf(entry: UsageEntry, now = Date.now()): CreditRow[] {
         // 流水恒不进「已用完 / 已过期」那组（见 CreditRow.spent）
         spent: false,
         amount,
+        expireAt,
         expiry: null,
       }
     }
@@ -305,9 +316,12 @@ export function creditRowsOf(entry: UsageEntry, now = Date.now()): CreditRow[] {
     ].filter(Boolean).join(' · ')
     return {
       name, view, tone, percent, window: parts.length ? parts.join(' · ') : null, title, spent, amount: null,
+      expireAt: daily || rolling ? null : expireAt,
       expiry: expiringCreditOf(pack, defaultUnit, now),
     }
   })
+  rows.sort((left, right) => (left.expireAt ?? Number.POSITIVE_INFINITY) - (right.expireAt ?? Number.POSITIVE_INFINITY))
+  return rows
 }
 
 /** 明细弹层里的一行（视觉与 CodeArts 那份明细同一套类名，观感一致） */
