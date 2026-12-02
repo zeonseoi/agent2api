@@ -78,11 +78,6 @@ export type GrowthTask = {
   unforgeable: boolean
   kind: string
   source: string
-  /** 任务有效期（上游 valid_start / valid_end，ISO 8601 串；无期限则缺键） */
-  validStart?: unknown
-  validEnd?: unknown
-  /** 解锁时刻（上游 unlock_at；未锁定的任务没有这个键） */
-  unlockAt?: unknown
 }
 
 /* ─── 桥 ───────────────────────────────────── */
@@ -118,10 +113,6 @@ type CheckinBridge = {
   runGrowthTask?: (id: string, code: string, mode: string) => Promise<GrowthRunRow | null | undefined>
   runGrowthSchool?: (id: string, lottery: boolean) => Promise<{ message?: string } | null | undefined>
   runGrowthTravel?: (id: string) => Promise<{ message?: string } | null | undefined>
-  /** 成长任务「到期前自动领取」的开关读写（GET/POST /api/claim-auto，
-   *  起停后端独立轮询）。旅行排程走上面的 getTravelSchedule 三条。 */
-  getClaimAuto?: () => Promise<{ enabled?: boolean; times?: string[] } | null | undefined>
-  setClaimAuto?: (patch: { enabled?: boolean; times?: string[] }) => Promise<{ enabled?: boolean; times?: string[] } | null | undefined>
 }
 
 /** `/api/accounts/{id}/growth` 的返回（任务 / 能量 / 连登 / 旅行 / 开学季五块） */
@@ -262,9 +253,7 @@ export type Store = {
   plansBatch: 'query' | 'claim' | null
   /** 成长任务的缓存：账号 id → 缓存 */
   growth: Map<string, GrowthCache>
-  /** 成长任务**单任务**在途（键 `${id}:${code}`，任务行按钮的去重闸） */
-  growthTaskRunning: Set<string>
-  growthBatch: { mode: 'light' | 'claim'; accountIds: string[] } | null
+  growthBatch: { mode: 'full' | 'claim'; accountIds: string[] } | null
 }
 
 const recordsPageSize = readPageSize('checkin-records', SERVER_PAGE_SIZES)
@@ -295,7 +284,6 @@ export const store: Store = {
   onboardingBatch: null,
   plansBatch: null,
   growth: new Map(),
-  growthTaskRunning: new Set(),
   growthBatch: null,
 }
 
@@ -384,7 +372,8 @@ let recordsRequest = 0
 /** 拉签到记录（分页 + 筛选）。
  *
  *  数据源是**合并台账** `GET /api/checkin-ledger`：后端把 `checkin_records`（每次
- *  签到）与 `travel_records`（猫猫旅行的派出 / 领回 / 领养 + 成长任务到期领取）
+ *  签到）与 `travel_records`（猫猫旅行的派出 / 领回 / 领养；旧库可能还有已移除的
+ *  「到期自动领取」历史行）
  *  `UNION ALL` 成一张表按时间倒序返回，统一分页（见后端 `core::checkin_ledger`）。
  *  清空同源（`clearRecords` → `clearCheckinLedger`），查询与删除共用后端同一份
  *  过滤链 —— 「筛出什么就删什么」靠这一条成立。 */
@@ -706,9 +695,6 @@ function normalizeGrowthTask(raw: unknown): GrowthTask | null {
     unforgeable: row.unforgeable === true,
     kind: typeof row.kind === 'string' ? row.kind : '',
     source: typeof row.source === 'string' ? row.source : '',
-    validStart: row.validStart,
-    validEnd: row.validEnd,
-    unlockAt: row.unlockAt,
   }
 }
 
@@ -739,25 +725,14 @@ export async function queryGrowth(id: string): Promise<void> {
 }
 
 /**
- * 批量执行成长任务（`light` = 只点亮；`claim` = 只领已完成奖励）。
+ * 执行成长任务（`full` = 点亮 + 领奖；`claim` = 只领已完成奖励）。
  *
  * ── 为什么逐条 await 单任务端点 ────────────────────────────
  * 全量一次请求会超过管理 API 的 60 秒转发超时：后端逐条之间留 1s+ 的写间隔
  * （见网关 `api::growth` 的模块头）。所以这里在本地循环，每做完一条就把结果
  * 推给界面 —— 用户能看到逐条进展，而不是一个转很久的「执行中」。
- *
- * ── 为什么没有「点亮 + 领奖」一体的批量档 ────────────────────
- * 上游归账有延迟（上报后回读常还是旧进度），一体档会在同一轮里把「刚点亮、
- * 还没归账」的任务判成未完成而跳过领奖，结果忽领忽不领（实测过）。所以批量
- * 「一键完成」只做点亮，「领奖」交给另一颗按钮按服务端已确认的 completed 领 ——
- * 两件事分开、各自幂等，用户看得懂每一步。单任务两颗按钮同理（见 runGrowthOne）。
- *
- * ── 挑选口径 ────────────────────────────────────────────────
- * 只跑映射表支持、非不可伪造、未锁定的任务；`claim` 模式再收窄到「已完成」的
- * （点亮是写操作，不属于「领取」的语义）；`light` 模式跳过已领与已完成的
- * （已完成的该去「领取」，再点亮没有意义）。
  */
-export async function runGrowth(id: string, mode: 'light' | 'claim'): Promise<void> {
+export async function runGrowth(id: string, mode: 'full' | 'claim'): Promise<void> {
   const current = growthOf(id)
   if (current.status !== 'loaded' || current.running || current.runningSchool) return
   const targets = current.tasks.filter(task => growthTaskRunnable(task, mode))
@@ -784,74 +759,11 @@ export async function runGrowth(id: string, mode: 'light' | 'claim'): Promise<vo
     patchGrowth(id, { results: [...results] })
   }
   patchGrowth(id, { running: false })
-  if (mode === 'claim') {
-    toast(failed > 0 ? `领取完成，${failed} 项失败` : '✅ 领取完成', failed > 0 ? 'err' : 'ok')
-  } else {
-    toast(failed > 0 ? `执行完成，${failed} 项失败` : '✅ 执行完成', failed > 0 ? 'err' : 'ok')
-  }
+  toast(failed > 0 ? `执行完成，${failed} 项失败` : '✅ 执行完成', failed > 0 ? 'err' : 'ok')
   await queryGrowth(id)
 }
 
-/**
- * 执行**单个**任务（任务行里的「完成」/「领取」按钮）。
- *
- * `mode=light` 只点亮不领奖（「完成」按钮）；`mode=claim` 只领已完成奖励
- * （「领取」按钮）。与批量 `runGrowth` 共用后端单任务端点，区别只在挑选范围 ——
- * 这里是用户点名的那一条，不做任何筛选（可不可以做由后端如实回报）。
- *
- * 结果落进 `results`（与批量同一处，界面在那一行显示本次结论），完成后重查
- * 清单让徽章跟上。在途去重用 `growthTaskRunning`（键 `${id}:${code}`）。
- */
-export async function runGrowthOne(id: string, code: string, mode: 'light' | 'claim'): Promise<void> {
-  const key = `${id}:${code}`
-  if (store.growthTaskRunning.has(key)) return
-  patch({ growthTaskRunning: new Set([...store.growthTaskRunning, key]) })
-  try {
-    const data = await bridge().runGrowthTask?.(id, code, mode)
-    const row = data
-      ? [{
-        code: data.code ?? code,
-        outcome: data.outcome ?? 'done',
-        message: data.message ?? '',
-      }]
-      : []
-    if (row.length) {
-      // 单任务结果只保留这一条（清掉上一次的批量结果，免得行里显示旧结论）
-      patchGrowth(id, { results: row })
-      const [item] = row
-      toast(`${code}：${item.message || item.outcome}`,
-        item.outcome === 'failed' ? 'err' : 'ok')
-    }
-    await queryGrowth(id)
-  } catch (error) {
-    toast(`${code}：${errorMessage(error)}`, 'err')
-  } finally {
-    const rest = new Set(store.growthTaskRunning)
-    rest.delete(key)
-    patch({ growthTaskRunning: rest })
-  }
-}
-
-/* ─── 成长任务「到期前自动领取」开关（官方没有这一档）────────── */
-
-/**
- * 存「到期前自动领取成长任务」开关（POST /api/claim-auto）。
- *
- * 后端据此起停 `core::growth_claim_auto` 那条独立轮询。开关读数取快照的
- * `claimAuto.enabled`，写成功后重拉一次快照让读数落地。
- */
-export async function setClaimAuto(patch: { enabled?: boolean; times?: string[] }): Promise<boolean> {
-  const success = patch.enabled === true ? '✅ 已开启到期自动领取'
-    : patch.enabled === false ? '已关闭到期自动领取'
-      : '✅ 执行时刻已保存'
-  const result = await run(
-    async () => bridge().setClaimAuto?.(patch),
-    { success, failure: '保存失败' },
-  )
-  return result !== undefined
-}
-
-export async function runGrowthBatch(accountIds: string[], mode: 'light' | 'claim'): Promise<void> {
+export async function runGrowthBatch(accountIds: string[], mode: 'full' | 'claim'): Promise<void> {
   if (store.growthBatch) return
   const ids = [...new Set(accountIds)].filter(id => {
     const cache = growthOf(id)

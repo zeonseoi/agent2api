@@ -62,11 +62,9 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"
 # ── 契约库从插件仓库按 tag 引用 ─────────────────────────────
 # 契约库随插件仓库独立，不再走本地路径。
 #
-# **本 fork 指向自己的插件仓库**（`zeonseoi/Agent2Providers`），不是官方的
-# `ProvidersPlugin/Agent2Providers`：fork 的插件补了网关依赖的两个契约细节
-# （`growth.task` 的 `mode=light`、任务行的 `validStart` / `validEnd`），
-# 官方插件没有。换回官方源会让那两处定制静默失效（不报错，只是点了「完成」
-# 会连奖励一起领掉、到期自动领取永远不命中）。
+# **本 fork 指向自己的插件仓库**（`zeonseoi/Agent2Providers`），沿用既有构建链。
+# WorkBuddy 的 `mode=light`、任务行 `validStart` / `validEnd` 定制已移除，
+# 契约内容与官方 v3.6.2-beta.1 一致；若切换官方源，需先核对下面的 tag。
 #
 # 改协议时：在插件仓库改 → 打新 tag → 更新下面这行。
 #

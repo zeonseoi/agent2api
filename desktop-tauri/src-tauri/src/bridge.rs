@@ -1162,12 +1162,9 @@ const BRIDGE_JS: &str = r#"
 
   // fork 追加的桥方法：挂在对象外面而不是写进上面的字面量 —— 那个对象是官方
   // 重构最频繁的地方，追加在这里可以让本文件内的冲突面保持为零。
-  //   · claimAuto 两条：成长任务「到期前自动领取」的开关（core::growth_claim_auto）
   //   · checkinLedger 两条：合并台账（checkin_records + travel_records），
   //     界面用的那一条；上面 /api/checkin-records 那对是上游原接口（只含签到行）
   Object.assign(window.workbuddyDesktop, {
-    getClaimAuto: () => call('GET', '/api/claim-auto'),
-    setClaimAuto: patch => call('POST', '/api/claim-auto', patch),
     getCheckinLedger: params => {
       const query = new URLSearchParams();
       for (const [key, value] of Object.entries(params || {})) {

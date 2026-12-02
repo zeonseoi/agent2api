@@ -54,7 +54,7 @@ export const OUTCOME_VIEW: Record<string, { label: string; variant: 'success' | 
   departed: { label: '派猫猫旅行', variant: 'brand' },
   claimed: { label: '领取猫猫旅行积分', variant: 'success' },
   adopted: { label: '领养猫猫', variant: 'success' },
-  // ── 成长任务 ──
+  // ── 成长任务（历史档位：到期自动领取已移除，仅旧记录还会出现）──
   task_claimed: { label: '领取成长任务', variant: 'success' },
   task_failed: { label: '成长任务领取失败', variant: 'destructive' },
 }

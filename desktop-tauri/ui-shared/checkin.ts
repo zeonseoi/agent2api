@@ -99,13 +99,10 @@ export function growthTaskCompleted(task: GrowthTaskState): boolean {
     && Number(task.target) > 0 && Number(task.current) >= Number(task.target))
 }
 
-export function growthTaskRunnable(task: GrowthTaskState, mode: 'full' | 'light' | 'claim'): boolean {
+export function growthTaskRunnable(task: GrowthTaskState, mode: 'full' | 'claim'): boolean {
   if (!task.supported || task.locked || task.status === 'claimed') return false
   const completed = growthTaskCompleted(task)
-  if (mode === 'claim') return completed
-  // `light` 只点亮不领奖：已完成的该去「领取」，再点亮没有意义
-  if (mode === 'light') return !task.unforgeable && !completed
-  return !task.unforgeable || completed
+  return mode === 'claim' ? completed : !task.unforgeable || completed
 }
 
 
@@ -354,9 +351,6 @@ export type CheckinCenter = {
   auto: AutoState
   keepalive: KeepaliveState
   travel: TravelState
-  /** 成长任务「到期前自动领取」开关与执行时刻（官方成长中心没有这一档，本 fork 的独立
-   *  循环；无国内版账号时后端不给这个键） */
-  claimAuto?: { enabled: boolean; times: string[] }
   pluginTasks?: PluginTaskRow[]
   history: HistoryRow[]
   recordsTotal?: number

@@ -12,11 +12,9 @@
 //! 跳过」—— 那些不是事件。只把 `departed`（真派出）/ `claimed`（真领回）/
 //! `failed`（真失败）记下来，台账才可读（与旧 `travel_history` 的取舍一致）。
 //!
-//! ── 它也承载「成长任务到期前自动领取」────────────────────────
-//! 任务领取不是猫猫旅行的动作，但同属「WorkBuddy 国内版成长中心」这一路、同由
-//! 一条两小时循环触发（`core::growth_claim_auto`，与旅行循环相互独立）。**不另开
-//! 一张表**：多开一套查询 / 筛选 / 清空只是重复建设。因此多一个 `task_claimed`
-//! 档位、失败也多一个 `task_failed` 档位（见那两个常量的说明）。
+//! ── 历史档位 ────────────────────────────────────────────────
+//! 本表曾承载「成长任务到期前自动领取」的明细；该功能已移除。`task_claimed` /
+//! `task_failed` 两个档位只用于展示旧库里的历史行（查询与筛选仍按字符串匹配）。
 //!
 //! ── 读侧在 `core::checkin_ledger` ────────────────────────────
 //! 本模块**只负责写**（记账）。查询 / 筛选 / 清空由 `core::checkin_ledger` 统一
@@ -24,8 +22,8 @@
 //!
 //! ── source 的字面集合 ────────────────────────────────────────
 //! `auto` 后台循环 / `startup` 启动补跑 / `manual` 手动「立即执行」与单账号
-//! 「派猫猫 / 领回」。前者由 `travel_ledger`（官方旅行排程的记账点）与 `growth_claim_auto::
-//! claim_due_tasks` 按 `reason` 归并，后两者从 `api::growth::travel_run` 进来。
+//! 「派猫猫 / 领回」。前者由 `travel_ledger`（官方旅行排程的记账点）按 `reason`
+//! 归并，后两者从 `api::growth::travel_run` 进来。
 //!
 //! ── 写失败不报错 ─────────────────────────────────────────────
 //! 记账点在旅行动作路径上（动作已经打到上游）—— 台账缺一条不该让那次动作报错，
@@ -50,13 +48,11 @@ pub const OUTCOME_DEPARTED: &str = "departed";
 pub const OUTCOME_CLAIMED: &str = "claimed";
 /// 领养成功（无猫 → 有猫；官方状态机的 `adopt` 档，同时入账 +300 积分）
 pub const OUTCOME_ADOPTED: &str = "adopted";
-/// 成长任务到期前的自动领取（不经猫猫旅行，落同一张表；见 `core::growth_claim_auto`
-/// 的到期领取扫描）。message 是收益文案（如 `+300 积分`）。
+/// 历史档位：成长任务到期前的自动领取（该功能已移除，保留用于旧台账展示）。
 pub const OUTCOME_TASK_CLAIMED: &str = "task_claimed";
 /// 猫猫旅行的失败（派出 / 领回 / 领养任一步报错）。
 pub const OUTCOME_FAILED: &str = "failed";
-/// 成长任务领取的失败 —— 与 [`OUTCOME_FAILED`] 分开，界面才分得清「猫猫旅行失败」
-/// 还是「成长任务领取失败」（两条线共用一张表，失败原因也只在这一个字面量上有别）。
+/// 历史档位：成长任务领取的失败（该功能已移除，保留用于旧台账展示）。
 pub const OUTCOME_TASK_FAILED: &str = "task_failed";
 
 pub fn install(db: Option<Db>) {
@@ -72,8 +68,8 @@ fn database() -> Option<&'static Db> {
 /// 落一行明细。`outcome` 取上面六个字面量之一；`message` 是收益文案
 /// （派出行为空），`error` 是失败原因原文（成功行为空）。
 ///
-/// 一次调用 = 一次真动作（派出 / 领养 / 领回 / 领任务 / 失败），调用点在
-/// `core::travel_ledger` 与 `core::growth_claim_auto`。
+/// 一次调用 = 一次真动作（派出 / 领养 / 领回 / 失败），调用点在
+/// `core::travel_ledger`。
 pub fn record(
     source: &str,
     reason: &str,

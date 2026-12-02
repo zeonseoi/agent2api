@@ -10,7 +10,7 @@ import {
 } from './checkin-onboarding'
 import { onboardingSummary } from './checkin-onboarding-cache'
 import {
-  growthOf, runGrowth, runGrowthBatch, runGrowthOne, runSchool, runTravelOnce, queryGrowth, store,
+  growthOf, runGrowth, runGrowthBatch, runSchool, runTravelOnce, queryGrowth, store,
 } from './checkin-store'
 import {
   formatTime, type BenefitKind, type CheckinCenter, type GrowthEntry, type OnboardingEntry,
@@ -117,17 +117,6 @@ function OnboardingRow({ row }: { row: OnboardingEntry }): React.ReactElement {
 
 /* ─── 成长任务（WorkBuddy 国内版）────────────── */
 
-/** 任务的有效期 / 解锁时刻（ISO 串）→ 北京日期；读不出就不显示（返回空串） */
-function formatDay(value: unknown): string {
-  if (typeof value !== 'string' || !value) return ''
-  const at = Date.parse(value)
-  if (!Number.isFinite(at)) return ''
-  const beijing = new Date(at + 8 * 60 * 60 * 1000)
-  const month = String(beijing.getUTCMonth() + 1).padStart(2, '0')
-  const day = String(beijing.getUTCDate()).padStart(2, '0')
-  return `${beijing.getUTCFullYear()}-${month}-${day}`
-}
-
 /**
  * 成长任务的一行。
  *
@@ -176,8 +165,8 @@ function GrowthRow({ row }: { row: GrowthEntry }): React.ReactElement {
           size="sm"
           variant="outline"
           disabled={cache.status !== 'loaded' || running}
-          title={t('执行这一条（只处理已实测沉淀的任务）')}
-          onClick={() => void runGrowth(row.id, 'light')}
+          title="接单 + 点亮 + 领奖（只处理已实测沉淀的任务）"
+          onClick={() => void runGrowth(row.id, 'full')}
         >
           {cache.running ? '执行中…' : '一键完成'}
         </Button>
@@ -198,17 +187,6 @@ function GrowthRow({ row }: { row: GrowthEntry }): React.ReactElement {
       </div>
       {tasks.map(task => {
         const result = cache.results.find(item => item.code === task.code)
-        // 单任务在途（按钮去重闸 + 文案）
-        const busy = store.growthTaskRunning.has(`${row.id}:${task.code}`)
-        // 这一条能不能点亮 / 能不能领奖：与徽章、后端 process_task 同一套判据
-        // （`growthTaskRunnable`；支持 + 非不可伪造 + 未锁定才有意义）。
-        // 点亮只在「未完成」时可用，领奖只在「已完成 / 进度达标」时可用 ——
-        // 两个动作各自独立，用户看得懂每一步。
-        const canLight = growthTaskRunnable(task, 'light')
-        const canClaim = growthTaskRunnable(task, 'claim')
-        // 有效期 / 解锁时间（都是「有才显示」：绝大多数任务没有期限）
-        const dueDay = formatDay(task.validEnd)
-        const unlockDay = task.locked ? formatDay(task.unlockAt) : ''
         return (
           <DetailLine key={task.code}>
             <TaskTick done={task.status === 'claimed'} />
@@ -216,8 +194,6 @@ function GrowthRow({ row }: { row: GrowthEntry }): React.ReactElement {
               {task.title || task.code}
               {task.target > 1 ? ` (${task.current}/${task.target})` : ''}
             </span>
-            {unlockDay ? <span className='shrink-0 text-[11.5px] text-muted-foreground'>{t('解锁 {date}', { date: unlockDay })}</span> : null}
-            {dueDay ? <span className='shrink-0 text-[11.5px] text-muted-foreground'>{t('到期 {date}', { date: dueDay })}</span> : null}
             {result ? <span className='shrink-0 text-[11.5px] text-muted-foreground'>{result.message}</span> : null}
             {task.status === 'claimed'
               ? <Badge variant="success" shape="tag">{t('已领取')}</Badge>
@@ -230,20 +206,6 @@ function GrowthRow({ row }: { row: GrowthEntry }): React.ReactElement {
                     : task.locked
                       ? <Badge variant="outline" shape="tag">{t('未解锁')}</Badge>
                       : <Badge variant="warning" shape="tag">{t('待完成')}</Badge>}
-            {canLight ? (
-              <Button size="xs" variant="outline" disabled={busy || cache.running}
-                title="只做这一条：接单 + 点亮（不自动领奖）"
-                onClick={() => void runGrowthOne(row.id, task.code, 'light')}>
-                {busy ? t('执行中…') : t('完成')}
-              </Button>
-            ) : null}
-            {canClaim ? (
-              <Button size="xs" variant="ghost" disabled={busy || cache.running}
-                title="只领这一条的奖励（幂等，重复点不会重复入账）"
-                onClick={() => void runGrowthOne(row.id, task.code, 'claim')}>
-                {busy ? t('执行中…') : t('领取')}
-              </Button>
-            ) : null}
           </DetailLine>
         )
       })}
@@ -395,10 +357,10 @@ export function BenefitsPanel({
                 size='xs'
                 variant='outline'
                 disabled={growthBusy || growthRows.length === 0}
-                title={t('执行所选任务（只处理已实测沉淀的任务）')}
-                onClick={() => void runGrowthBatch(growthRows.map(row => row.id), 'light')}
+                title={t('接单 + 点亮 + 领奖（只处理已实测沉淀的任务）')}
+                onClick={() => void runGrowthBatch(growthRows.map(row => row.id), 'full')}
               >
-                {store.growthBatch?.mode === 'light' ? t('执行中…') : t('一键完成')}
+                {store.growthBatch?.mode === 'full' ? t('执行中…') : t('一键完成')}
               </Button>
               <Button
                 size='xs'

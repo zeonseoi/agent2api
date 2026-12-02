@@ -5,8 +5,8 @@
 //!   · `checkin_records`（schema v11）：每账号一次签到的结果（成功 / 已领 /
 //!     等窗口 / 失败），写入方 `core::checkin_records`；
 //!   · `travel_records`（本 fork 的表，见 `db::schema_fork`）：猫猫旅行的真动作（派出 / 领回 /
-//!     领养）与成长任务的到期自动领取（领任务 / 领取失败），写入方
-//!     `core::growth_scheduler`（经 `core::travel_ledger`）与 `core::growth_claim_auto`。
+//!     领养），写入方 `core::growth_scheduler`（经 `core::travel_ledger`）；旧库里还可能
+//!     有已移除的「到期自动领取」留下的历史行。
 //! 改造前它们是「签到记录」「成长记录」两个并排的标签页，列与筛选逐字相同 ——
 //! 用户要的是**一处看全**，于是合并成一张表、一个标签页（后端合并，见下）。
 //!

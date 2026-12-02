@@ -145,7 +145,7 @@ mod compression;
 pub mod core;
 pub mod db;
 pub mod errors;
-// fork 追加的管理路由（/api/claim-auto、/api/checkin-ledger）：单独一个文件，
+// fork 追加的管理路由（/api/checkin-ledger）：单独一个文件，
 // 让官方 http.rs 的路由表里只多一行 `merge`（见该文件模块头）。
 pub mod fork_routes;
 pub mod http;
@@ -392,10 +392,9 @@ impl ServerState {
         // `core::billing::checkin::run_checkin`（唯一），台账全量保留 ——
         // 清历史走签到记录页自己的「清空 / 按筛选删除」（见 checkin_records 模块头）。
         core::checkin_records::install(db.clone());
-        // fork 的台账：写入侧（猫猫旅行 + 成长任务领取的明细）与读侧（与签到记录
-        // 合并成一张表的 GET/DELETE /api/checkin-ledger，见 core::checkin_ledger）。
-        // 记账点在 `core::growth_scheduler`（官方旅行排程，经 core::travel_ledger）
-        // 与 `core::growth_claim_auto`（成长任务领取），全量保留；它取代了
+        // fork 的台账：写入侧（猫猫旅行的明细）与读侧（与签到记录合并成一张表的
+        // GET/DELETE /api/checkin-ledger，见 core::checkin_ledger）。记账点在
+        // `core::growth_scheduler`（官方旅行排程，经 core::travel_ledger）；它取代了
         // config.json 的 travelHistory，读侧不单独开接口。
         core::checkin_ledger::install_tables(db.clone());
         // AI 助手的对话会话（左边那列历史会话）：装句柄即可，写入发生在每轮
@@ -543,9 +542,6 @@ impl ServerState {
             store.clone(),
             billing.clone(),
         ));
-        // 成长任务到期领取：与官方旅行排程**完全独立**的调度（各有各的开关、
-        // 循环与防重入闸，关一个不影响另一个；见 core::growth_claim_auto 的模块头）。
-        core::growth_claim_auto::install(store.clone());
         // 更新管理器：下载目录 `{config_dir}/updates`，与壳侧 update::download_dir() 同源
         let update = core::update::init_global(UpdateManager::new(config_dir.clone()));
         boot_stage::stage("初始化定时任务")?;

@@ -110,11 +110,7 @@ pub async fn status(state: &ServerState, account_id: &str) -> Response {
 /// `POST /api/accounts/{id}/growth/task` —— 执行**单个**任务。
 ///
 /// `mode=full`（缺省）：accept（若未接单）→ 点亮上报 → 回读 → claim；
-/// `mode=light`：同上但**不领奖**（奖励留给用户手点「领取」）；
 /// `mode=claim`：只领奖（该任务已完成/已领时执行 claim，幂等；未完成跳过）。
-///
-/// 三档都由插件定义（`agent2api-providers` 的 `workbuddy::admin`）；官方
-/// 3.3.0-beta.4 只认 `claim`、其余一律当 `full`，本 fork 的插件补了 `light`。
 ///
 /// 返回单条结果行（code / outcome / message / credit / energy）。界面的
 /// 「一键完成」在本地循环逐条调用本端点（见模块头的 60 秒超时说明）。
