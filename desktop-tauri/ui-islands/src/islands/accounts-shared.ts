@@ -366,7 +366,7 @@ export type AccountsBridge = {
    */
   batchAccounts(payload: BatchAccountsPayload): Promise<BatchAccountsResult | null | undefined>
   getAllBalances(id?: string): Promise<{ results?: Array<Record<string, unknown>> } | null | undefined>
-  startBalanceQuery(id?: string, replace?: boolean): Promise<UsageQueryStart>
+  startBalanceQuery(target?: string | string[], replace?: boolean): Promise<UsageQueryStart>
   cancelBalanceQuery(id: string, requestId: string): Promise<{ cancelled: boolean }>
   /**
    * 用量快照（后端 `usage_query::snapshot`）：余额结论之外还带 Token 限制器的
@@ -461,7 +461,7 @@ export type SharedWindow = {
   workbuddyDesktop?: AccountsBridge
   wbApp?: {
     esc?: (value: unknown) => string
-    toast?: (message: string, kind?: 'err' | 'ok') => void
+    toast?: (message: string, kind?: 'err' | 'ok' | 'warn') => void
     formatTime?: (value: unknown) => string
     showPage?: (page: string) => void
     refresh?: () => Promise<boolean>
@@ -565,7 +565,7 @@ export function shared(): SharedWindow {
 
 /* ─── 小工具（跨文件共用的三件：播报 / 转义 / 时间）───── */
 
-export function toast(message: string, kind?: 'err' | 'ok'): void {
+export function toast(message: string, kind?: 'err' | 'ok' | 'warn'): void {
   shared().wbApp?.toast?.(message, kind)
 }
 

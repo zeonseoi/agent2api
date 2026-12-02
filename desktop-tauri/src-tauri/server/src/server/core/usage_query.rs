@@ -147,8 +147,15 @@ pub fn resolve_batch_targets(
     Ok((targets, skipped))
 }
 
+pub(crate) fn is_verification_required(code: Option<&str>) -> bool {
+    matches!(
+        code,
+        Some("usage_verification_required" | "antigravity_verification_required" | "antigravity_account_action")
+    )
+}
+
 fn no_usage_retry(code: Option<&str>) -> bool {
-    recovery::requires_action(code) || code.is_some_and(|code| matches!(code,
+    recovery::requires_action(code) || is_verification_required(code) || code.is_some_and(|code| matches!(code,
         "usage_not_configured" | "account_proxy_unavailable" | "refresh_token_expired" | "credential_refresh_unavailable" | "plugin_busy")
         || code.starts_with("cline_refresh_"))
 }
@@ -322,6 +329,43 @@ pub fn start_queries(store: &AccountStore, id: Option<&str>, replace: bool) -> R
     let single = id.filter(|value| !value.is_empty());
     let (targets, skipped) = resolve_batch_targets(store, None, single)?;
     let targets: Vec<_> = targets.iter().filter(|account| single.is_some() || supports_usage(account)).collect();
+    let queries: Vec<Value> = targets.iter().filter_map(|account| run::start(store, account, replace).map(|job| job.state())).collect();
+    if queries.len() != targets.len() {
+        return Err(TargetError { message: "部分余额查询未能启动，请检查账号与数据库状态".to_string(), status_code: 503 });
+    }
+    Ok(json!({ "queries": queries, "skipped": skipped }))
+}
+
+pub fn start_queries_for_ids(store: &AccountStore, ids: &[String], replace: bool) -> Result<Value, TargetError> {
+    let mut seen = std::collections::HashSet::new();
+    let ordered: Vec<&str> = ids.iter().map(String::as_str).filter(|id| !id.is_empty() && seen.insert(*id)).collect();
+    if ordered.is_empty() {
+        return Ok(json!({ "queries": [], "skipped": 0 }));
+    }
+    let snapshot = store.list_accounts();
+    let accounts: Vec<Value> = snapshot
+        .get("accounts")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let by_id: std::collections::HashMap<&str, &Value> = accounts
+        .iter()
+        .filter_map(|account| account.get("id").and_then(Value::as_str).map(|id| (id, account)))
+        .collect();
+    let mut targets = Vec::new();
+    let mut skipped = 0usize;
+    for id in ordered {
+        let Some(account) = by_id.get(id).copied() else {
+            skipped += 1;
+            continue;
+        };
+        let available = account.get("available").and_then(Value::as_bool).unwrap_or(true);
+        if available && supports_usage(account) {
+            targets.push(account);
+        } else {
+            skipped += 1;
+        }
+    }
     let queries: Vec<Value> = targets.iter().filter_map(|account| run::start(store, account, replace).map(|job| job.state())).collect();
     if queries.len() != targets.len() {
         return Err(TargetError { message: "部分余额查询未能启动，请检查账号与数据库状态".to_string(), status_code: 503 });

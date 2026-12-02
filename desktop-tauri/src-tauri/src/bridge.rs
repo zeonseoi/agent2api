@@ -37,19 +37,25 @@ fn target_platform() -> &'static str {
 /// 走 `format!` 得把它们全转义成 `{{}}`，改一次脚本就要小心翼翼地对一遍括号。
 /// 一个不会被误伤的长占位名更稳。
 pub fn bridge_js() -> String {
-    BRIDGE_JS
+    let mut script = BRIDGE_JS
+        .replace("/*__REMOTE_STREAM__*/", include_str!("remote/stream.js"))
+        .replace("/*__DESKTOP_CONNECTION__*/", include_str!("remote/context.js"))
+        .replace("__AGENT2API_REMOTE__", if crate::remote::remote() { "true" } else { "false" })
         .replace("__AGENT2API_PLATFORM__", target_platform())
-        .replace("__AGENT2API_TITLE__", crate::app_title())
+        .replace("__AGENT2API_TITLE__", crate::app_title());
+    if crate::remote::remote() { script.push_str(agent2api_server::web_shim::shim_js()); }
+    script
 }
 
 const BRIDGE_JS: &str = r#"
 (() => {
+  /*__DESKTOP_CONNECTION__*/
   const invokeRaw = (command, args) => {
     const internals = window.__TAURI_INTERNALS__;
     if (!internals || typeof internals.invoke !== 'function') {
       return Promise.reject(new Error('桌面运行时不可用（Tauri 未初始化）'));
     }
-    return internals.invoke(command, args);
+    return internals.invoke(command, target ? { ...args, connection: target.connection } : args);
   };
 
   /**
@@ -150,6 +156,9 @@ const BRIDGE_JS: &str = r#"
   });
 
   window.workbuddyDesktop = {
+    target,
+    remoteRequest: (method, path, body, apiKey) => invoke('api_request', { request: { method, path, body, apiKey } }),
+    serverAction: (action, input = {}) => invoke('server_action', { action, input }),
     // ── 平台 ──
     // 壳的编译目标平台（'macos' / 'windows' / 'linux'）。界面用它裁剪
     // 各平台不可用的功能（见文件头「平台标识」一节）。
@@ -164,7 +173,7 @@ const BRIDGE_JS: &str = r#"
     // ── 界面直连网关的管理凭证 ────────────────────────────────
     // 桌面页面与 HTTP 网关跨源，不能靠 cookie；桥返回本机壳的短效会话。
     // 模型调用仍由界面显式选择 Key，管理会话不能替代模型授权。
-    directCredentials: () => invoke('direct_credentials'),
+    directCredentials: refresh => invoke('direct_credentials', { base: target?.base, refresh: refresh === true }),
     saveAssistantImage: id => invoke('save_assistant_image', { id: String(id || '') }),
     saveToolImage: id => invoke('save_tool_image', { id: String(id || '') }),
 
@@ -404,6 +413,8 @@ const BRIDGE_JS: &str = r#"
     // ── 账号路由（策略 / 粘性 / 退避 / 垫底 / 熔断 + 队列可见化）──
     getRoutingErrors: () => call('GET', '/api/routing/errors'),
     saveRoutingErrors: payload => call('PUT', '/api/routing/errors', payload),
+    getRoutingParallel: () => call('GET', '/api/routing/parallel'),
+    saveRoutingParallel: payload => call('PUT', '/api/routing/parallel', payload),
     getRoutingConfig: () => call('GET', '/api/routing'),
     getRoutingWorkspace: model => call('GET', '/api/routing/workspace' + toQuery({ model })),
     saveRoutingProfile: payload => call('PUT', '/api/routing/profile', payload || {}),
@@ -515,7 +526,9 @@ const BRIDGE_JS: &str = r#"
       call('GET', '/api/accounts/usage' + (id ? '?id=' + encodeURIComponent(id) : '')),
     // 最近一次「定时查询积分」的结果快照（形状同上，多一个 at 时间戳）。
     // 账号页轮询它，于是用户不点按钮也能看到最新余额。
-    startBalanceQuery: (id, replace) => call('POST', '/api/accounts/usage/start', { id: id || null, replace: replace === true }),
+    startBalanceQuery: (target, replace) => Array.isArray(target)
+      ? call('POST', '/api/accounts/usage/start', { ids: target, replace: replace === true })
+      : call('POST', '/api/accounts/usage/start', { id: target || null, replace: replace === true }),
     cancelBalanceQuery: (id, requestId) => call('POST', '/api/accounts/usage/cancel', { id, requestId }),
     getBalancesSnapshot: ids => Array.isArray(ids) ? call('POST', '/api/accounts/usage/snapshot', { ids }) : call('GET', '/api/accounts/usage/snapshot'),
     // 逐账号活跃连接数 `{counts: {id: n}}`（只含非零项，缺失即 0）。
@@ -530,8 +543,8 @@ const BRIDGE_JS: &str = r#"
       call('POST', '/api/accounts/' + encodeURIComponent(String(id || '')) + '/campaigns/redeem', { code }),
     getOfficeaceSubscription: id =>
       call('GET', '/api/accounts/' + encodeURIComponent(String(id || '')) + '/officeace-subscription'),
-    activateOfficeaceSubscription: (id, confirmAgreements) =>
-      call('POST', '/api/accounts/' + encodeURIComponent(String(id || '')) + '/officeace-subscription/activate', { confirmAgreements: confirmAgreements === true }),
+    activateOfficeaceSubscription: (id, confirmAgreements, agreements) =>
+      call('POST', '/api/accounts/' + encodeURIComponent(String(id || '')) + '/officeace-subscription/activate', { confirmAgreements: confirmAgreements === true, agreements: Array.isArray(agreements) ? agreements : [] }),
     // ── Loomy 新手任务（查询 / 一键领取）──
     // 签到完成后的配套动作：界面查询该账号的任务状态，有未领取的弹窗展示并领取
     // （见 ui-islands 的 accounts-dialog-onboarding）。与 `server/src/web_shim.rs`
@@ -890,6 +903,13 @@ const BRIDGE_JS: &str = r#"
       client: options && options.client,
       origin: options && options.origin,
     })),
+    // 积分报表（按账号 × 天的实测积分消耗）。档位与 dates 的口径同上；
+    // 没有 apiKey / client / origin —— 积分按账号扣，快照里没有「哪把 Key 发的」
+    getStatsCredits: (range, dates) => call('GET', '/api/stats/credits' + toQuery({
+      range,
+      startDate: dates && dates.start,
+      endDate: dates && dates.end,
+    })),
     // 筛选条件是可选对象，复用上面 toQuery 的「空值跳过」语义：
     // 清空的输入框不该变成 `?model=` 这种永不命中的条件
     getStatsRequests: query => call('GET', '/api/stats/requests' + toQuery(query)),
@@ -1127,6 +1147,18 @@ const BRIDGE_JS: &str = r#"
     saveModelPricing: payload => call('PUT', '/api/model-pricing', payload || {}),
     refreshFxRate: () => call('POST', '/api/model-pricing/fx/refresh', {}),
   };
+  if (target) {
+    const api = window.workbuddyDesktop;
+    /*__REMOTE_STREAM__*/
+    // 这些操作依赖同机路径；渲染层按能力决定是否展示，底层还有独立的命令白名单。
+    for (const name of ['changePort', 'checkPort', 'localIp', 'changeLanAccess', 'panelAdminStatus', 'panelRegister',
+      'pickDesktopClient', 'pickAgentConfigFile', 'pickFolder', 'openManagedLogin', 'saveAssistantImage', 'saveToolImage']) delete api[name];
+    api.panelSessionStatus = () => api.getBackendStatus().then(s => ({ authenticated: s.ready, registered: s.probe?.panel?.registered }));
+    api.panelLogout = api.panelSessionClear = () => api.serverAction('logout');
+    // 多个页面同时读状态时共用一次探测，不放大对慢速远端的请求。
+    let pending;
+    api.getBackendStatus = () => pending || (pending = invoke('backend_status').finally(() => { pending = null; }));
+  }
 
   // fork 追加的桥方法：挂在对象外面而不是写进上面的字面量 —— 那个对象是官方
   // 重构最频繁的地方，追加在这里可以让本文件内的冲突面保持为零。

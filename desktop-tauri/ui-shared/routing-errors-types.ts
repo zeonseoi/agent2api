@@ -42,29 +42,40 @@ export function scopeLabels(t: ErrorTranslate): Record<CooldownScope, string> {
 export function ruleLabel(rule: ErrorRule, t: ErrorTranslate): string {
   return rule.id === rule.kind ? kindLabels(t)[rule.kind] : rule.name
 }
-/** 投影成后端认识的纯 ErrorRule，去掉插件规则独有的 pluginRuleId / reason。 */
-export function plainRule(rule: ErrorRule): ErrorRule {
+export function toErrorRule(rule: ErrorRule): ErrorRule {
   return {
-    id: rule.id, name: rule.name, kind: rule.kind, statuses: [...rule.statuses], code: rule.code,
-    provider: rule.provider, model: rule.model, enabled: rule.enabled, action: rule.action,
-    cooldown: rule.cooldown, fallbackSeconds: rule.fallbackSeconds, exponential: rule.exponential,
-    fallbackCapSeconds: rule.fallbackCapSeconds, scope: rule.scope,
+    id: rule.id,
+    name: rule.name,
+    kind: rule.kind,
+    statuses: [...rule.statuses],
+    code: rule.code,
+    provider: rule.provider,
+    model: rule.model,
+    enabled: rule.enabled,
+    action: rule.action,
+    cooldown: rule.cooldown,
+    fallbackSeconds: rule.fallbackSeconds,
+    exponential: rule.exponential,
+    fallbackCapSeconds: rule.fallbackCapSeconds,
+    scope: rule.scope,
   }
 }
-
+export function matchesPluginRuleOverride(rule: ErrorRule, pluginRule: PluginErrorRule): boolean {
+  return rule.id === pluginRule.id || (rule.provider === pluginRule.provider && rule.id === pluginRule.pluginRuleId)
+}
 /** 合并用户自定义覆盖规则与插件默认规则，避免同一插件规则在界面上重复计数。 */
 export function mergeProviderRules(settings: ErrorSettings, providerRules: PluginErrorRule[] = []): ProviderRuleEntry[] {
   const consumed = new Set<number>()
   const pluginEntries: ProviderRuleEntry[] = []
   for (const pluginRule of providerRules) {
     const overrideIndex = settings.overrides.findIndex(
-      (item, index) => !consumed.has(index) && (item.id === pluginRule.id || (item.provider === pluginRule.provider && item.id === pluginRule.pluginRuleId)),
+      (item, index) => !consumed.has(index) && matchesPluginRuleOverride(item, pluginRule),
     )
     if (overrideIndex >= 0) consumed.add(overrideIndex)
     const overrideRule = overrideIndex >= 0 ? settings.overrides[overrideIndex] : undefined
     pluginEntries.push({
       id: pluginRule.id,
-      rule: plainRule(overrideRule ?? pluginRule),
+      rule: toErrorRule(overrideRule ?? pluginRule),
       custom: false,
       pluginDefault: pluginRule,
       overridden: Boolean(overrideRule),
@@ -76,7 +87,7 @@ export function mergeProviderRules(settings: ErrorSettings, providerRules: Plugi
     if (!consumed.has(overrideIndex)) {
       customEntries.push({
         id: overrideRule.id,
-        rule: overrideRule,
+        rule: toErrorRule(overrideRule),
         custom: true,
         overridden: false,
         overrideIndex,
@@ -100,7 +111,7 @@ export function cooldownSummary(rule: ErrorRule, settings: ErrorSettings, t: Err
 }
 export function errorPolicyValidation(settings: ErrorSettings, t: ErrorTranslate): string | null {
   const fields: [number, number, number, string][] = [
-    [settings.resends, 0, 100, t('原账号重发')], [settings.switches, 0, 100, t('最多再换账号')],
+    [settings.resends, 0, 10, t('原账号重发')], [settings.switches, 0, 100, t('最多再换账号')],
     [settings.intervalSeconds, 0, 300, t('重发间隔')], [settings.waitBudgetSeconds, 0, 300, t('累计等待上限')],
     [settings.cooldownFloorSeconds, 1, 60, t('最短限流冷却')], [settings.backoffSeconds, 1, 3600, t('首次休息时间')],
     [settings.backoffCapSeconds, settings.backoffSeconds, 3600, t('连续失败最长休息')], [settings.sinkSeconds, 30, 3600, t('最长保留时间')],
