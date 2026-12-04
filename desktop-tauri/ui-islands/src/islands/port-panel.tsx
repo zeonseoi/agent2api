@@ -289,6 +289,7 @@ async function sync(): Promise<void> {
     }
     if (next.gatewayBase !== current.gatewayBase) paintGatewayAddress(next.gatewayBase)
     publish(next)
+    window.dispatchEvent(new CustomEvent('wb:backend-status', { detail: next.backend }))
     shared().wbApp?.renderTopbarStatus?.()
   } catch (error) {
     // 壳侧命令不可用（浏览器直开调试）或调用失败：保持上一次的结果，不清空
@@ -362,6 +363,9 @@ function SidebarStatus({ container }: { container: HTMLElement }) {
     // 与「启动中」分开：启动阶段已经过去，是已就绪的服务不响应了
     dotVariant = 'destructive'
     text = t('网关无响应 · {port}', { port })
+  } else if (backend?.phase === 'offline') {
+    dotVariant = 'destructive'
+    text = t('未连接 · {port}', { port })
   } else if (ready === false) {
     text = t('网关启动中… · {port}', { port })
   }
