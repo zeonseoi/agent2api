@@ -161,7 +161,7 @@ export function creditRowsOf(entry: UsageEntry, now = Date.now()): CreditRow[] {
       .some(value => numberOrNull(value) !== null)
   })
   const defaultUnit = creditExpiryUnitOf(entry)
-  const rows = packs.map(pack => {
+  const rows: CreditRow[] = packs.map(pack => {
     const snapshot = snapshotReadingOf(pack, t, creditNumber)
     if (snapshot) {
       const window = snapshot.daily ? t('每日重置') : null

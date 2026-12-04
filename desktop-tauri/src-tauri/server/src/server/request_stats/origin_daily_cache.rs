@@ -142,7 +142,8 @@ pub(super) fn select_daily_for_origin_stream(
                           AND instr(client_evidence, 'clientName') > 0 \
                           AND json_valid(client_evidence) \
                      THEN COALESCE(json_extract(client_evidence, '$.clientName'), '') \
-                     ELSE '' END \
+                     ELSE '' END, \
+                credit \
          FROM requests \
          WHERE origin = ?1 AND is_test = 0 AND status <> 0 \
          ORDER BY ts ASC, row_id ASC",
@@ -169,6 +170,10 @@ pub(super) fn select_daily_for_origin_stream(
         let api_key_name: String = row.get(16)?;
         let api_key_source: String = row.get(17)?;
         let recorded_client_name: String = row.get(18)?;
+        let item_credit: f64 = row
+            .get::<_, Option<f64>>(19)?
+            .filter(|value| value.is_finite() && *value >= 0.0)
+            .unwrap_or(0.0);
 
         let key = date_key(day_of(ts));
         let day = map
@@ -218,6 +223,7 @@ pub(super) fn select_daily_for_origin_stream(
                     model: model_key.to_string(),
                     requests: 1,
                     tokens: total_tokens,
+                    credits: item_credit,
                     cost_usd: item_cost,
                     unpriced_requests: item_unpriced,
                 }],
@@ -230,6 +236,7 @@ pub(super) fn select_daily_for_origin_stream(
             day.successful += 1;
         }
         day.tokens += total_tokens;
+        day.credits += item_credit;
         day.cache_hit_tokens += cache_read_tokens;
         day.cache_input_tokens += prompt_tokens;
         day.cost_usd += item_cost;
@@ -240,6 +247,7 @@ pub(super) fn select_daily_for_origin_stream(
             model_key,
             total_tokens,
             1,
+            item_credit,
             item_cost,
             item_unpriced,
         );
@@ -250,6 +258,7 @@ pub(super) fn select_daily_for_origin_stream(
             1,
             i64::from(success),
             total_tokens,
+            item_credit,
             item_cost,
             item_unpriced,
         );
@@ -261,6 +270,7 @@ pub(super) fn select_daily_for_origin_stream(
             1,
             i64::from(success),
             total_tokens,
+            item_credit,
             item_cost,
             item_unpriced,
         );

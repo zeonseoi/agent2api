@@ -1032,6 +1032,7 @@ pub(super) fn bound_model_accum(list: &mut Vec<ModelAccum>) {
         model: OVERFLOW_MODEL.to_string(),
         requests: 0,
         tokens: 0,
+        credits: 0.0,
         cost_usd: 0.0,
         unpriced_requests: 0,
     };
@@ -1042,6 +1043,7 @@ pub(super) fn bound_model_accum(list: &mut Vec<ModelAccum>) {
             let existing = list.swap_remove(idx);
             overflow.requests += existing.requests;
             overflow.tokens += existing.tokens;
+            overflow.credits += existing.credits;
             overflow.cost_usd += existing.cost_usd;
             overflow.unpriced_requests += existing.unpriced_requests;
             has_bucket_data = true;
