@@ -43,7 +43,7 @@ export function creditExpiryUnitOf(value: unknown): string {
 }
 
 /**
- * 积分包的**可用截止时刻**：`expireAt` 与 `refreshAt` 取早者。
+ * 积分包的**可用截止时刻**：`expireAt`（缺键时 `expiresAt`）与 `refreshAt` 取早者。
  *
  * 与网关 `account_order::pack_expiry` 同一口径：WorkBuddy 订阅基础包的
  * `expireAt` 是账号寿命（八年后），真正代表本周期结束的是 `refreshAt`
@@ -52,7 +52,7 @@ export function creditExpiryUnitOf(value: unknown): string {
  * 必须同口径，否则会出现「排序按 12 月、显示却是 2035 年」的分叉。
  */
 export function creditPackExpiryOf(pack: Record<string, unknown> | null | undefined): number | null {
-  const expireAt = usageNumberOrNull(pack?.expireAt)
+  const expireAt = usageNumberOrNull(pack?.expireAt) ?? usageNumberOrNull(pack?.expiresAt)
   if (expireAt === null || expireAt <= 0) return null
   const refreshAt = usageNumberOrNull(pack?.refreshAt)
   return refreshAt !== null && refreshAt > 0 ? Math.min(expireAt, refreshAt) : expireAt

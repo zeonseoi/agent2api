@@ -301,6 +301,8 @@ export type DonutDatum = {
   value: number
   /** 本量纲的展示串（Token 走量级缩写，Credits 走两位小数） */
   valueText: string
+  /** 本量纲的精确读数（图例的 title 用：Token 走千分位，Credits 走两位小数） */
+  exactText: string
   /** 本量纲的单位名（中心格与图例的单位说明） */
   unit: string
   requests: number; percentage: number
@@ -333,6 +335,8 @@ type DonutMetricSpec = {
   pick: (item: StatsGroup) => number
   /** 数值 → 展示串（Token 走量级缩写，Credits 走两位小数） */
   format: (value: number) => string
+  /** 数值 → 精确读数（title 用；缩写串看不出「1,234,567」这种能对账的数） */
+  exact: (value: number) => string
   /** 中心格下方的单位说明 */
   unitLabel: () => string
   /** 图例气泡：`名字 · 读数 单位 · 请求数 · 占比` */
@@ -343,6 +347,7 @@ const DONUT_METRICS: Record<DonutMetric, DonutMetricSpec> = {
   tokens: {
     pick: item => Number(item?.totalTokens ?? item?.tokens) || 0,
     format: formatTokens,
+    exact: formatInt,
     unitLabel: () => t('总 Token'),
     tip: (name, value, requests, percent) => t('{name} · {tokens} tokens · {n} 次请求 · {pct}', {
       name, tokens: formatTokens(value), n: formatInt(requests), pct: formatUsagePercent(percent),
@@ -351,6 +356,7 @@ const DONUT_METRICS: Record<DonutMetric, DonutMetricSpec> = {
   credits: {
     pick: item => Number(item?.credits) || 0,
     format: formatCredits,
+    exact: formatCredits,
     unitLabel: () => t('总 Credits'),
     tip: (name, value, requests, percent) => t('{name} · {credits} credits · {n} 次请求 · {pct}', {
       name, credits: formatCredits(value), n: formatInt(requests), pct: formatUsagePercent(percent),
@@ -406,7 +412,7 @@ export function donutView(list: StatsGroup[] | undefined, unknownLabel: string,
     return {
       key: `${index}-${name}`, name,
       fill: colors.get(name) ?? SLICE_COLORS[index % SLICE_COLORS.length],
-      value: item.value, valueText: spec.format(item.value), unit: spec.unitLabel(),
+      value: item.value, valueText: spec.format(item.value), exactText: spec.exact(item.value), unit: spec.unitLabel(),
       requests: item.requests, percentage: item.value / total,
       tip: tip(name, item.value, item.requests, item.mergedSources),
       mergedSources: item.mergedSources,
@@ -420,7 +426,7 @@ export function donutView(list: StatsGroup[] | undefined, unknownLabel: string,
     const requests = members.reduce((sum, item) => sum + item.requests, 0)
     const name = t('其他（{n} 项）', { n: formatInt(members.length) })
     visible.push({
-      key: 'donut-other', name, fill: 'var(--chart-other)', value, valueText: spec.format(value), unit: spec.unitLabel(),
+      key: 'donut-other', name, fill: 'var(--chart-other)', value, valueText: spec.format(value), exactText: spec.exact(value), unit: spec.unitLabel(),
       requests, percentage: value / total, tip: spec.tip(name, value, requests, value / total), members,
     })
   }

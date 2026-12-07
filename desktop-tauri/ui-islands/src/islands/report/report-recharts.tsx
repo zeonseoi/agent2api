@@ -56,7 +56,7 @@ export function UsageDonut({ view, ariaLabel, itemLabel }: { view: DonutView; ar
             <span className='donut-legend-label'>{row.name}</span>
             {row.mergedSources ? <span className='report-merged-count'>+{row.mergedSources.length - 1}</span> : null}
           </span>
-          <span className='donut-legend-tokens' title={row.valueText}>{row.valueText}</span>
+          <span className='donut-legend-tokens' title={row.exactText}>{row.valueText}</span>
           <span className='donut-legend-percent'>{formatUsagePercent(row.percentage)}</span>
         </div>)}
       </div>

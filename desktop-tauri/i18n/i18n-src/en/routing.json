@@ -1061,7 +1061,6 @@
   "自动参与模式下将明确停用此提供商，之后新增账号也不会自动恢复；不会删除提供商或账号。": "This explicitly disables the provider in automatic mode. Adding accounts later will not re-enable it. No providers or accounts are deleted.",
   "自动参与（推荐）": "Automatic (recommended)",
   "自动档与会话内档分别按设置的时长生效；每轮与关闭不粘。": "The auto and session durations apply to their own modes; \"Per turn\"/\"Off\" never stick.",
-  "自动档粘滞时长仅对「自动」生效；会话内固定 6 小时，每轮与关闭不粘。": "The auto sticky duration only applies to \"Auto\"; \"Session\" is fixed at 6 hours, and \"Per turn\"/\"Off\" never stick.",
   "自动档粘滞时长（分钟）": "Auto sticky duration (minutes)",
   "自动消耗排序已启用，请先关闭规则再手动调整": "Automatic consumption sorting is enabled. Turn off the rules before reordering manually",
   "自动：空闲五分钟释放；会话内：空闲六小时释放；每轮或关闭：不保留跨请求绑定。": "Auto: release after five idle minutes. Session: release after six idle hours. Per-turn or Off: no binding across requests.",

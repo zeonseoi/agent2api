@@ -1,4 +1,5 @@
 import { creditPacksOf, usageHeadlineAmountOf } from './usage-readings'
+import { creditPackExpiryOf } from './credit-expiry'
 
 export type AccountSortRule =
   | { key: 'credit'; on: boolean; dir: 'soon' | 'late' }
@@ -79,8 +80,16 @@ function creditExpiryFactsOf(value: unknown, now = Date.now()): { earliest: numb
     if (pack.snapshot === true || pack.record === true || pack.daily === true || pack.unlimited === true) continue
     // 无面额 / 无剩余 / 无已用的行是套餐占位（如 Trae「免费」），不参与到期排序。
     if (numberOrNull(pack.remain) === null && numberOrNull(pack.total) === null && numberOrNull(pack.used) === null) continue
-    const remain = numberOrNull(pack.remain)
-    consider(numberOrNull(pack.expireAt), remain !== null && remain <= 0)
+    // 与网关 `account_order::credit_expiry_facts` 同一口径（否则界面预览的顺序
+    // 与真实选路分叉）：
+    //   · 到期时刻取 min(expireAt, refreshAt) —— WorkBuddy 订阅基础包的 expireAt
+    //     是账号寿命（八年后），只看它会让「到期近→远」在这类账号间完全失效；
+    //   · 成长计划小额奖励（面额 ≤ 10）几天一发、到期永远最近，不参与排序；
+    //   · 剩余量按 `remain` 优先、缺键才看 `remaining`（与后端的取值顺序一致）。
+    const remain = 'remain' in pack ? numberOrNull(pack.remain) : numberOrNull(pack.remaining)
+    const total = numberOrNull(pack.total)
+    const growthReward = pack.grantReason === '成长计划奖励' && total !== null && total <= 10
+    consider(creditPackExpiryOf(pack), (remain !== null && remain <= 0) || growthReward)
   }
 
   const sources = Array.isArray(data.quotaSources) ? data.quotaSources : []
