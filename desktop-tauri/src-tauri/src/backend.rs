@@ -71,13 +71,12 @@ use crate::state::AppState;
 
 /// 启动等待上限。
 ///
-/// bind + 首次响应本身是毫秒级的，但**插件首次加载与杀软扫描**会把这段时间
-/// 拉长：实测新 exe 首次启动时插件要 6–10 秒才就绪，5 秒会把正常启动判成
-/// 「服务启动超时」，随后壳侧收掉刚起的网关，表现为「要重启几次才成功」。
-/// 30 秒覆盖冷启动 + 扫描，真正卡死时仍能在壳侧总等待（60 秒）内给出失败。
-const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
-const HEALTH_TIMEOUT: Duration = Duration::from_millis(1500);
-const HEALTH_INTERVAL: Duration = Duration::from_millis(100);
+/// 进程内服务器正常 bind + 首次 /health 只需毫秒级，但冷启动并发拉起插件宿主、
+/// SQLite 维护或遇到杀软扫描时可能短暂拥塞；放宽到 15 秒（单次探活 3 秒），
+/// 避免系统繁忙时误判为「网关启动失败」。
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
+const HEALTH_TIMEOUT: Duration = Duration::from_millis(3000);
+const HEALTH_INTERVAL: Duration = Duration::from_millis(120);
 
 /// 探测本机网关是否已就绪（只看能否拿到 /health 响应）。
 ///
@@ -764,6 +763,26 @@ pub fn shutdown(state: &AppState) {
 pub async fn shutdown_and_wait(state: &AppState) -> Result<(), String> {
     if crate::remote::remote() { return Ok(()); }
     lifecycle::shutdown_and_wait(&state.backend).await
+}
+
+pub fn is_closing(state: &AppState) -> bool {
+    if crate::remote::remote() { return false; }
+    lifecycle::is_closing(&state.backend)
+}
+
+pub fn is_draining_cutoff(state: &AppState) -> bool {
+    if crate::remote::remote() { return false; }
+    lifecycle::is_draining_cutoff(&state.backend)
+}
+
+pub fn pending_blockers(state: &AppState) -> Vec<&'static str> {
+    if crate::remote::remote() { return Vec::new(); }
+    lifecycle::pending_blockers(&state.backend)
+}
+
+pub fn trigger_force_cleanup(state: &AppState) {
+    if crate::remote::remote() { return; }
+    lifecycle::trigger_force_cleanup(&state.backend);
 }
 
 /// 只有本轮启动成功且未进入关闭时才返回端口；不以空句柄或旧健康检查推断状态。

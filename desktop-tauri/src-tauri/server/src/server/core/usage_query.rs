@@ -18,6 +18,9 @@ mod query;
 mod recovery;
 mod queue;
 mod run;
+pub(crate) mod schedule;
+
+pub(crate) use schedule::note_account_activity;
 
 use query::UsageFailure;
 
@@ -154,10 +157,34 @@ pub(crate) fn is_verification_required(code: Option<&str>) -> bool {
     )
 }
 
+pub(crate) fn is_usage_notice_code(code: Option<&str>) -> bool {
+    matches!(
+        code,
+        Some(
+            "usage_not_configured"
+                | "usage_unavailable"
+                | "account_origin_authorization_required"
+                | "account_origin_proxy_unsupported"
+                | "antigravity_eligibility"
+                | "antigravity_scope_relogin"
+        )
+    )
+}
+
 fn no_usage_retry(code: Option<&str>) -> bool {
-    recovery::requires_action(code) || is_verification_required(code) || code.is_some_and(|code| matches!(code,
-        "usage_not_configured" | "account_proxy_unavailable" | "refresh_token_expired" | "credential_refresh_unavailable" | "plugin_busy")
-        || code.starts_with("cline_refresh_"))
+    recovery::requires_action(code)
+        || is_verification_required(code)
+        || is_usage_notice_code(code)
+        || code.is_some_and(|code| {
+            matches!(
+                code,
+                "account_proxy_unavailable"
+                    | "refresh_token_expired"
+                    | "credential_refresh_unavailable"
+                    | "plugin_busy"
+                    | "antigravity_service_restricted"
+            ) || code.starts_with("cline_refresh_")
+        })
 }
 
 /// 查询一个账号的余额 / 积分（**按账号所属 provider 分流到适配器**）。
@@ -321,7 +348,7 @@ pub(crate) fn refresh_after_balance_error(store: &AccountStore, account_id: &str
     }
     let store = store.clone();
     crate::spawn_task(async move {
-        let _ = run::start(&store, &account, false);
+        let _ = run::start(&store, &account, false, false);
     });
 }
 
@@ -329,7 +356,7 @@ pub fn start_queries(store: &AccountStore, id: Option<&str>, replace: bool) -> R
     let single = id.filter(|value| !value.is_empty());
     let (targets, skipped) = resolve_batch_targets(store, None, single)?;
     let targets: Vec<_> = targets.iter().filter(|account| single.is_some() || supports_usage(account)).collect();
-    let queries: Vec<Value> = targets.iter().filter_map(|account| run::start(store, account, replace).map(|job| job.state())).collect();
+    let queries: Vec<Value> = targets.iter().filter_map(|account| run::start(store, account, replace, true).map(|job| job.state())).collect();
     if queries.len() != targets.len() {
         return Err(TargetError { message: "部分余额查询未能启动，请检查账号与数据库状态".to_string(), status_code: 503 });
     }
@@ -366,7 +393,7 @@ pub fn start_queries_for_ids(store: &AccountStore, ids: &[String], replace: bool
             skipped += 1;
         }
     }
-    let queries: Vec<Value> = targets.iter().filter_map(|account| run::start(store, account, replace).map(|job| job.state())).collect();
+    let queries: Vec<Value> = targets.iter().filter_map(|account| run::start(store, account, replace, true).map(|job| job.state())).collect();
     if queries.len() != targets.len() {
         return Err(TargetError { message: "部分余额查询未能启动，请检查账号与数据库状态".to_string(), status_code: 503 });
     }
@@ -377,7 +404,7 @@ pub async fn query_all(store: &AccountStore, id: Option<&str>) -> Result<Value, 
     let single = id.filter(|value| !value.is_empty());
     let (targets, skipped) = resolve_batch_targets(store, None, single)?;
     let queries: Vec<_> = targets.iter().filter(|account| single.is_some() || supports_usage(account))
-        .filter_map(|account| run::start(store, account, false)).map(jobs::wait).collect();
+        .filter_map(|account| run::start(store, account, false, true)).map(jobs::wait).collect();
     let results = futures::future::join_all(queries).await;
     Ok(json!({ "results": results, "skipped": skipped }))
 }
@@ -488,7 +515,7 @@ async fn sweep_due(store: &AccountStore) {
         enforce_token_disable(store, &all_accounts, now);
     }
     let records = usage_records::cached_snapshot();
-    let due: Vec<(Value, i64)> = match resolve_batch_targets(store, None, None) {
+    let candidates: Vec<(Value, i64, i64)> = match resolve_batch_targets(store, None, None) {
         Ok((targets, _skipped)) => targets,
         Err(_) => return, // 目标集合解析失败（库不可用等）：这一轮什么都不做
     }
@@ -502,15 +529,15 @@ async fn sweep_due(store: &AccountStore) {
         let id = account.get("id").and_then(Value::as_str)?;
         if recovery::waiting_for_change(store, id) { return None; }
         let last_attempt_at = records.get(id).map(|record| record.last_attempt_at).unwrap_or(0);
-        let due_at = last_attempt_at + interval * 1000;
-        (due_at <= now).then_some((account, interval))
+        Some((account, interval, last_attempt_at))
     })
     .collect();
+    let due = schedule::select_due(candidates, now);
     if due.is_empty() {
         return;
     }
-    for (account, _) in &due {
-        run::start(store, account, false);
+    for account in &due {
+        run::start(store, account, false, false);
     }
 }
 
@@ -537,9 +564,17 @@ async fn sweep_due(store: &AccountStore) {
 ///
 /// 访客没有积分体系（见 `supports_usage` 的说明），其历史失败记录也不返回。
 pub fn snapshot(store: &AccountStore) -> Value {
+    snapshot_with_rev(store, None)
+}
+
+pub fn snapshot_with_rev(store: &AccountStore, expected_results_rev: Option<&str>) -> Value {
     let queries = jobs::states(store);
     let records = usage_records::cached_snapshot();
     let cached = store.routing_snapshot();
+    let mut sorted_accounts: Vec<Value> = cached.public_accounts.iter().map(|a| a.as_ref().clone()).collect();
+    sorted_accounts.sort_by(|left, right| left["id"].as_str().cmp(&right["id"].as_str()));
+    let results_rev = crate::server::api::accounts_usage_snapshot::results_revision(&sorted_accounts, &records);
+    let results_unchanged = expected_results_rev == Some(results_rev.as_str());
     let mut rows = Vec::new();
     let mut at = 0i64;
     for (id, record) in records.iter() {
@@ -548,8 +583,12 @@ pub fn snapshot(store: &AccountStore) -> Value {
             continue;
         }
         at = at.max(record.last_attempt_at);
+        if results_unchanged {
+            continue;
+        }
         let name = account.get("name").cloned().unwrap_or(Value::Null);
         if let Some(error) = record.error.as_deref() {
+            let last_usage = record.usage.as_ref().map(usage_records::compact_for_snapshot);
             rows.push(json!({
                 "id": id,
                 "name": name,
@@ -558,7 +597,7 @@ pub fn snapshot(store: &AccountStore) -> Value {
                 "code": record.code,
                 "diagnostics": record.diagnostics,
                 "at": record.last_attempt_at,
-                "lastUsage": record.usage,
+                "lastUsage": last_usage,
                 "lastSuccessAt": record.last_success_at,
                 "requestId": record.query_request_id,
                 "stale": !record.query_config.is_empty() && account.get("usageConfigKey").and_then(Value::as_str) != Some(record.query_config.as_str()),
@@ -567,7 +606,7 @@ pub fn snapshot(store: &AccountStore) -> Value {
             rows.push(json!({
                 "id": id,
                 "name": name,
-                "usage": usage,
+                "usage": usage_records::compact_for_snapshot(usage),
                 "error": Value::Null,
                 "at": record.last_attempt_at,
                 "lastSuccessAt": record.last_success_at,
@@ -608,19 +647,27 @@ pub fn snapshot(store: &AccountStore) -> Value {
         ))
         .map(|account| account.as_ref().clone())
         .collect();
-    json!({
+    let mut payload = json!({
         "at": at,
         "queries": queries,
-        "results": rows,
         "skipped": 0,
         "tokenAt": now,
         "tokenUsage": token_usage,
+        "dailyBurn": crate::server::core::daily_credit_burn::snapshot_all(now),
+        "dailyBurnRev": crate::server::core::daily_credit_burn::revision(),
         "limiterStates": limiter_states,
         "quotaSources": quota_sources,
         "limiterModels": limiter_models,
         "sorting": crate::server::core::account_order::sorting(
             &visible_accounts, now,
         ),
-    })
+        "resultsRev": results_rev,
+    });
+    if results_unchanged {
+        payload["resultsUnchanged"] = Value::Bool(true);
+    } else {
+        payload["results"] = Value::Array(rows);
+    }
+    payload
 }
 

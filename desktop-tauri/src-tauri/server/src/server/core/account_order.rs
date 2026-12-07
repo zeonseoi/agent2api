@@ -41,7 +41,10 @@ fn number(value: &Value) -> Option<f64> {
 /// 取 min 后它们仍取 `expireAt`，只有基础包那种「周期明显早于有效期」的才变。
 /// 没有 `refreshAt` 的提供商（Trae / Qoder）走原路径，行为不变。
 fn pack_expiry(pack: &Value) -> Option<f64> {
-    let expiry = pack.get("expireAt").and_then(number)?;
+    let expiry = pack
+        .get("expireAt")
+        .or_else(|| pack.get("expiresAt"))
+        .and_then(number)?;
     let cycle = pack.get("refreshAt").and_then(number).filter(|cycle| *cycle > 0.0);
     Some(cycle.map_or(expiry, |cycle| expiry.min(cycle)))
 }
@@ -65,7 +68,12 @@ fn is_small_growth_reward(pack: &Value) -> bool {
 fn credit_expiry_facts(usage: &Value) -> (Vec<i64>, bool) {
     let mut expiries = Vec::new();
     let mut declared = false;
-    for pack in usage.get("credits").and_then(Value::as_array).into_iter().flatten() {
+    let packs = usage
+        .get("credits")
+        .and_then(Value::as_array)
+        .filter(|rows| !rows.is_empty())
+        .or_else(|| usage.get("packages").and_then(Value::as_array));
+    for pack in packs.into_iter().flatten() {
         if ["snapshot", "record", "daily", "unlimited"].iter().any(|key| pack.get(key).and_then(Value::as_bool) == Some(true)) {
             continue;
         }
@@ -76,7 +84,14 @@ fn credit_expiry_facts(usage: &Value) -> (Vec<i64>, bool) {
         }
         let Some(expiry) = pack_expiry(pack).filter(|value| *value > 0.0) else { continue; };
         declared = true;
-        if pack.get("remain").and_then(number).is_some_and(|remain| remain <= 0.0) { continue; }
+        if pack
+            .get("remain")
+            .or_else(|| pack.get("remaining"))
+            .and_then(number)
+            .is_some_and(|remain| remain <= 0.0)
+        {
+            continue;
+        }
         if is_small_growth_reward(pack) { continue; }
         expiries.push(expiry as i64);
     }

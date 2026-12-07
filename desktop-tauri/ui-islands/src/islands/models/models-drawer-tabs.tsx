@@ -21,6 +21,7 @@ import {
   BOOLEAN_KEYS,
   CAPABILITY_KEYS,
   CAPABILITY_LABELS,
+  REASONING_LEVELS_KEY,
   TOKEN_KEYS,
   capabilitiesOf,
   capabilityState,
@@ -29,11 +30,18 @@ import {
   normalizeCapability,
   normalizeOverrides,
   patchFromDraft,
-  reasoningLevelsOf,
+  reasoningLevelsMetaOf,
   type CapabilityDraft,
   type CapabilityKey,
+  type CapabilityPatchValue,
   type CapabilitySource,
 } from '../model-capability'
+import {
+  ModelReasoningLevelsField,
+  buildReasoningLevelsDraft,
+  reasoningLevelsPatchValue,
+  type ReasoningLevelsDraft,
+} from '../model-reasoning-levels-field'
 import {
   formatUnitPrice,
   isExplicitFreePrice,
@@ -107,16 +115,18 @@ export function DrawerCapabilitiesTab({ model }: { model: ManageModel }) {
   const providerRecord = custom ? customSource.record(providerId) : null
   const capabilities = capabilitiesOf(model)
   const setKeys = normalizeOverrides(model.capOverrides)
-  const levelsInfo = reasoningLevelsOf(model)
+  const levelsMeta = reasoningLevelsMetaOf(model)
 
   const [draft, setDraft] = React.useState<CapabilityDraft>(() => buildCapDraft(capabilities, setKeys))
+  const [levelsDraft, setLevelsDraft] = React.useState<ReasoningLevelsDraft>(() => buildReasoningLevelsDraft(levelsMeta))
   const [saving, setSaving] = React.useState(false)
   const [status, setStatus] = React.useState('')
 
   React.useEffect(() => {
     setDraft(buildCapDraft(capabilitiesOf(model), normalizeOverrides(model.capOverrides)))
+    setLevelsDraft(buildReasoningLevelsDraft(reasoningLevelsMetaOf(model)))
     setStatus('')
-  }, [model.provider, model.id, model.capabilities, model.capOverrides])
+  }, [model.provider, model.id, model.capabilities, model.capOverrides, model.reasoningLevels, model.reasoningSource])
 
   const inheritLabel = custom ? t('自动') : t('继承')
   const clearLabel = custom ? t('恢复默认') : t('恢复继承')
@@ -150,7 +160,11 @@ export function DrawerCapabilitiesTab({ model }: { model: ManageModel }) {
     setSaving(true)
     setStatus('')
     try {
-      accept(await writeCapabilities(providerId, model.id, patchFromDraft(draft)))
+      const patch: Record<string, CapabilityPatchValue> = {
+        ...patchFromDraft(draft),
+        [REASONING_LEVELS_KEY]: draft.supportsReasoning === 'off' ? null : reasoningLevelsPatchValue(levelsDraft),
+      }
+      accept(await writeCapabilities(providerId, model.id, patch))
       toast(t('✅ 已保存 {id} 的能力位（{provider}）', { id: model.id, provider: providerLabelOf(providerId) }))
     } catch (err) {
       setStatus(t('保存失败：{message}', { message: errorMessage(err) }))
@@ -233,8 +247,6 @@ export function DrawerCapabilitiesTab({ model }: { model: ManageModel }) {
                   disabled={saving}
                   value={draft[key]}
                   onChange={e => {
-                    // 必须先取值再进 updater：React 可能把 updater 推迟到渲染阶段执行，
-                    // 那时事件的 currentTarget 已被置空，惰性读取会让整页白屏。
                     const value = e.currentTarget.value
                     setDraft(prev => ({ ...prev, [key]: value }))
                   }}
@@ -281,13 +293,14 @@ export function DrawerCapabilitiesTab({ model }: { model: ManageModel }) {
               : t('网页工具模拟已关闭；修改能力声明不会开启实际适配')}
           </p>
         ) : null}
-        {levelsInfo ? (
-          <div className='rounded-md border border-hairline bg-surface-inset px-3 py-2 text-xs text-subtle'>
-            {levelsInfo.fixedLevel ? t('固定思考档位') : t('可用思考档位')}：
-            <span className='font-mono text-primary-fg'>{levelsInfo.levels.join(' / ')}</span>
-            {levelsInfo.defaultLevel ? t('（默认 {level}）', { level: levelsInfo.defaultLevel }) : ''}
-          </div>
-        ) : null}
+        <ModelReasoningLevelsField
+          meta={levelsMeta}
+          draft={levelsDraft}
+          custom={custom}
+          disabled={saving}
+          reasoningDisabled={draft.supportsReasoning === 'off'}
+          onChange={setLevelsDraft}
+        />
         {status ? <div className='text-xs text-destructive'>{status}</div> : null}
         <div className='flex justify-end pt-1'>
           <Button size='sm' disabled={saving} onClick={() => void saveCaps()}>

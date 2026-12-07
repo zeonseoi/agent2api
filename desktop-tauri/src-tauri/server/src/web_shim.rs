@@ -1802,7 +1802,15 @@ pub fn shim_js() -> &'static str {
     platform: 'web',
 
     // ── 会话 ──
-    getState: function () { return call('GET', '/api/session?accounts=index'); },
+    getState: function (query) {
+      var params = { accounts: 'index' };
+      if (query && typeof query === 'object') {
+        for (var key in query) {
+          if (Object.prototype.hasOwnProperty.call(query, key)) params[key] = query[key];
+        }
+      }
+      return call('GET', '/api/session' + toQuery(params));
+    },
     startLogin: function (edition, mode, provider, socialRestore, options) {
       var target = String(provider || '').trim();
       if (!target || !hasMethodIndex(options)) {
@@ -2194,7 +2202,15 @@ pub fn shim_js() -> &'static str {
     },
     startBalanceQuery: function (target, replace) { return Array.isArray(target) ? call('POST', '/api/accounts/usage/start', { ids: target, replace: replace === true }) : call('POST', '/api/accounts/usage/start', { id: target || null, replace: replace === true }); },
     cancelBalanceQuery: function (id, requestId) { return call('POST', '/api/accounts/usage/cancel', { id: id, requestId: requestId }); },
-    getBalancesSnapshot: function (ids) { return Array.isArray(ids) ? call('POST', '/api/accounts/usage/snapshot', { ids: ids }) : call('GET', '/api/accounts/usage/snapshot'); },
+    getBalancesSnapshot: function (ids, options) {
+      var resultsRev = options && typeof options.resultsRev === 'string' && options.resultsRev ? options.resultsRev : '';
+      if (Array.isArray(ids)) {
+        var payload = { ids: ids };
+        if (resultsRev) payload.resultsRev = resultsRev;
+        return call('POST', '/api/accounts/usage/snapshot', payload);
+      }
+      return call('GET', '/api/accounts/usage/snapshot' + (resultsRev ? '?resultsRev=' + encodeURIComponent(resultsRev) : ''));
+    },
     getAccountConnections: function () { return call('GET', '/api/accounts/connections'); },
     checkinAllAccounts: function (id) { return call('POST', '/api/accounts/checkin', id ? { id: id } : {}); },
     getCampaignRewards: function (id) {
@@ -2363,6 +2379,9 @@ pub fn shim_js() -> &'static str {
     getMaintenanceRecord: function (id) { return call('GET', '/api/maintenance/records/' + encodeURIComponent(id)); },
     runMaintenance: function (id) { return call('POST', '/api/maintenance/run/' + encodeURIComponent(id), {}); },
     retryMaintenance: function (id, itemId) { return call('POST', '/api/maintenance/records/' + encodeURIComponent(id) + '/retry', itemId == null ? {} : { itemId: itemId }); },
+    getWarmupConfig: function () { return call('GET', '/api/maintenance/warmup/config'); },
+    saveWarmupConfig: function (config) { return call('POST', '/api/maintenance/warmup/config', { config: config }); },
+    runManualWarmup: function (payload) { return call('POST', '/api/maintenance/warmup/manual', payload || {}); },
     getScheduledTasks: function () { return call('GET', '/api/scheduled-tasks'); },
     saveScheduledTask: function (id, patch) {
       return call('PATCH', '/api/scheduled-tasks/' + encodeURIComponent(String(id || '')), patch);
@@ -2504,7 +2523,7 @@ pub fn shim_js() -> &'static str {
     getLogStats: function () { return call('GET', '/api/logs/stats'); },
     // 插件页面清单（侧边栏动态菜单用）。与 desktop 壳的 bridge.rs 同名方法
     // **必须成对维护** —— 只改一边会让 headless 面板里插件页静默消失。
-    getPlugins: function (rev) { return call('GET', rev ? '/api/plugins' + toQuery({ rev: rev }) : '/api/plugins'); },
+    getPlugins: function (rev) { return call('GET', '/api/plugins' + toQuery(rev ? { scope: 'badge', rev: rev } : { scope: 'badge' })); },
     // 侧边栏布局（分组 / 顺序 / 显隐）。与 desktop 壳 bridge.rs 的同名方法
     // **必须成对维护** —— 漏了这一边，网页端就改不到库里的那份布局，
     // 「在 WebUI 里隐藏的菜单客户端也跟着隐藏」这条功能等于不存在。
@@ -2781,7 +2800,9 @@ pub fn shim_js() -> &'static str {
   if (desktop) {
     ['startLogin', 'startAutoclawOauthLogin', 'cancelLogin', 'getLoginState', 'onLoginState', 'onLoginProgress',
       'exportLogs', 'exportAccounts', 'exportAccountFiles', 'importAccounts',
-      'getSystemInfo', 'cloudSyncUpload', 'cloudSyncDownload', 'importCloudSyncKey'].forEach(function (name) { desktop[name] = webApi[name]; });
+      'getSystemInfo', 'cloudSyncUpload', 'cloudSyncDownload', 'importCloudSyncKey',
+      'checkUpdate', 'downloadUpdate', 'updateProgress', 'cancelUpdate', 'runInstaller',
+      'installUpdate', 'startSystemdUpdate', 'startWindowsServiceUpdate', 'restartService'].forEach(function (name) { desktop[name] = webApi[name]; });
   } else { window.workbuddyDesktop = webApi; }
 
   // fork 追加的桥方法：挂在对象外面而不是写进上面的字面量 —— 那个对象是官方
