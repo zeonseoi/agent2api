@@ -851,7 +851,7 @@ pub(super) async fn apply_parallel_winner_hooks(
     }
 
     if let (Some(ttl), true, Some(_)) = (
-        route_settings.sticky.ttl_ms(),
+        route_settings.sticky_ttl_ms(),
         !sticky.key.is_empty(),
         target.account_id.as_deref(),
     ) {
