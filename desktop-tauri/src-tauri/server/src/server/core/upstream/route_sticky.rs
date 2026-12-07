@@ -136,6 +136,9 @@ impl StickySessions {
             (entry.clone(), dropped)
         };
         let Some(db) = self.db.as_ref() else { return };
+        // 世代在「内存写入」与「落盘」之间被 clear() 推进过：这一行已经作废，不能再
+        // 写回库 —— 否则用户刚清掉的绑定会在重启后复活（内存闸只挡住内存那一半）。
+        if self.generation() != generation { return; }
         for id in &dropped {
             log_failure(db.with(|conn| remove_by_id(conn, id)), "清理过期/淘汰行");
         }
@@ -181,13 +184,24 @@ impl StickySessions {
     }
 
     /// 某个候选失败后解除该会话的绑定（仅当绑定的正是这个候选且世代未变）。
+    ///
+    /// 落库也要跟着删：退避 / 垫底是纯内存状态、重启即清零，库里那一行留着的话，
+    /// 重启后刚失败的账号会被重新绑回这个会话。
     pub(super) fn forget(&self, key: &str, model: &str, candidate: &str, generation: u64) {
         if key.is_empty() || candidate.is_empty() { return; }
-        let Ok(mut table) = self.table.lock() else { return };
-        if table.generation != generation { return; }
-        let id = entry_id(key, model);
-        if table.entries.get(&id).is_some_and(|entry| entry.account_id == candidate) {
-            table.entries.remove(&id);
+        let removed = {
+            let Ok(mut table) = self.table.lock() else { return };
+            if table.generation != generation { return; }
+            let id = entry_id(key, model);
+            if table.entries.get(&id).is_some_and(|entry| entry.account_id == candidate) {
+                table.entries.remove(&id);
+                Some(id)
+            } else {
+                None
+            }
+        };
+        if let (Some(id), Some(db)) = (removed, self.db.as_ref()) {
+            log_failure(db.with(|conn| remove_by_id(conn, &id)), "解绑");
         }
     }
 

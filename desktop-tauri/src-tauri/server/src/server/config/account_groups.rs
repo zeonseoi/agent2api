@@ -79,6 +79,22 @@ pub(crate) fn from_raw(raw: &Map<String, Value>) -> Arc<AccountGroups> {
             (!group.id.is_empty()).then(|| (group.id.clone(), group))
         }).collect::<AccountGroups>()
     }).unwrap_or_default();
+    // 手改 config.json / 备份恢复进来的数据没走过保存路径的校验（那三道在
+    // `api::accounts_sort`）：同一账号落两组、或组 id 与真实 provider 撞名，都会
+    // 让一次请求把同一个账号试两遍（见模块头）。不合法就整份丢弃，宁可退回
+    // 「没有组」，也不带着坏数据去选路。账号是否真实存在在这里查不了（配置层
+    // 拿不到账号库），但一个不存在的 id 只是永远匹配不上，不会产生副作用。
+    let clash = groups.keys().find(|id| {
+        crate::server::core::providers::is_known_provider_id(id)
+            || crate::server::core::custom_providers::is_custom_provider_id(id)
+    });
+    let reason = validate(&groups).err().or_else(|| {
+        clash.map(|id| format!("组标识「{id}」与提供商同名"))
+    });
+    if let Some(reason) = reason {
+        crate::server::logging::log("[AccountGroups]", &format!("统一排序组配置不合法，已忽略：{reason}"));
+        return Arc::new(AccountGroups::new());
+    }
     Arc::new(groups)
 }
 
@@ -98,19 +114,13 @@ pub fn group_of(groups: &AccountGroups) -> BTreeMap<String, String> {
 /// 整组写入（`groups` 为空数组 = 清空）。校验在落盘前完成。
 pub fn save(groups: AccountGroups) -> Result<(), String> {
     validate(&groups)?;
-    let mut error = None;
+    let items: Vec<Value> = groups.values()
+        .map(|group| serde_json::to_value(group).unwrap_or(Value::Null))
+        .collect();
     let saved = super::update(|config: &mut RuntimeConfig| {
-        let items: Vec<Value> = groups.values()
-            .map(|group| serde_json::to_value(group).unwrap_or(Value::Null))
-            .collect();
-        let value = Value::Array(items);
-        config.raw.insert(KEY_ACCOUNT_GROUPS.to_string(), value);
-        config.account_groups = Arc::new(groups.clone());
-        if serde_json::to_value(&groups).is_err() {
-            error = Some("统一排序组序列化失败".to_string());
-        }
+        config.raw.insert(KEY_ACCOUNT_GROUPS.to_string(), Value::Array(items));
+        config.account_groups = Arc::new(groups);
     });
-    if let Some(error) = error { return Err(error); }
     if !saved { return Err("统一排序组落盘失败，本次修改仅在当前进程生效".to_string()); }
     Ok(())
 }

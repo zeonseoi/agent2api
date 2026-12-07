@@ -209,7 +209,9 @@ impl AccountStore {
 /// `routing_only` = 转发视角（滤掉禁用的）。插件侧的后台任务必须传 `false`，
 /// 否则用户把账号关掉之后旅行 / 成长 / 连登全都扫不到人（见调用处说明）。
 fn provider_account_match(account: &Value, provider: &str, routing_only: bool) -> bool {
-    account.get("provider").and_then(Value::as_str) == Some(provider)
+    // 与 `by_provider` 的归组同一口径（`routing::provider_of`：字段缺失按默认家兜底）。
+    // 这里若按字段精确比，provider 为空的旧账号会被归进默认家后又在这里被丢掉。
+    crate::server::core::routing::provider_of(account) == provider
         && (!routing_only || account.get("enabled").and_then(Value::as_bool) != Some(false))
         && account.get("hasCredentials").and_then(Value::as_bool) == Some(true)
 }

@@ -118,7 +118,8 @@ impl Query {
 
 /// 一页明细的查询（`offset` 真分页，`limit` 缺省由 API 层给、上限 1000）。
 /// 响应形状 `{records: [...], total}`：total 是**同条件**的两表之和（分页器用），
-/// records 按时间倒序（新的在前）。库不可用给空表（界面显示空态，不报错）。
+/// records 按时间倒序（新的在前）。库不可用或 SQL 失败给空表并记一行日志
+/// —— 静默少几行会让 `total` 与 `records.len()` 对不上，界面只显示空态。
 pub fn query(query: &Query, limit: usize, offset: usize) -> Value {
     let limit = limit.clamp(1, 1000);
     let Some(db) = database() else {
@@ -127,46 +128,36 @@ pub fn query(query: &Query, limit: usize, offset: usize) -> Value {
     let (where_clause, filter_params) = query.clause();
     // 两表列集合对齐后 UNION ALL：旅行行没有 kept_active，补常量 0（前端那枚
     // 「保活」徽章因此只可能出现在签到行上）；rowId 带来源前缀避免两表撞号。
+    // 排序键用数值 `row_id`：前缀串按字典序比（`c9` > `c10`），同毫秒的行会乱序。
     let sql_rows = format!(
         "SELECT * FROM (
-             SELECT 'c' || row_id AS uid, ts, date, source, reason, account_id,
+             SELECT 'c' || row_id AS uid, row_id, ts, date, source, reason, account_id,
                     account_name, provider, outcome, ok, message, error, kept_active
                FROM checkin_records{where_clause}
              UNION ALL
-             SELECT 'g' || row_id AS uid, ts, date, source, reason, account_id,
+             SELECT 'g' || row_id AS uid, row_id, ts, date, source, reason, account_id,
                     account_name, provider, outcome, ok, message, error, 0
                FROM travel_records{where_clause}
          )
-         ORDER BY ts DESC, uid DESC
+         ORDER BY ts DESC, row_id DESC, uid DESC
          LIMIT {limit} OFFSET {offset}"
     );
     let sql_count = format!(
         "SELECT (SELECT COUNT(*) FROM checkin_records{where_clause})
               + (SELECT COUNT(*) FROM travel_records{where_clause})"
     );
-    db.with(|conn| -> Result<Value, rusqlite::Error> {
-        let params_from_json = |values: &[Value]| -> Vec<String> {
-            values.iter().map(value_to_text).collect()
-        };
+    let outcome = db.with(|conn| -> Result<Value, rusqlite::Error> {
         // UNION 子查询与 COUNT 各出现一次 WHERE，参数要按出现次数重复铺开
-        let row_params: Vec<String> = params_from_json(&filter_params)
-            .into_iter()
-            .cycle()
-            .take(filter_params.len() * 2)
-            .collect();
-        let count_params: Vec<String> = params_from_json(&filter_params)
-            .into_iter()
-            .cycle()
-            .take(filter_params.len() * 2)
-            .collect();
+        let params: Vec<String> = filter_params.iter().map(value_to_text)
+            .cycle().take(filter_params.len() * 2).collect();
         let total: i64 = conn.query_row(
             &sql_count,
-            rusqlite::params_from_iter(count_params),
+            rusqlite::params_from_iter(params.iter()),
             |row| row.get(0),
         )?;
         let mut statement = conn.prepare(&sql_rows)?;
         let rows = statement.query_map(
-            rusqlite::params_from_iter(row_params),
+            rusqlite::params_from_iter(params.iter()),
             |row| {
                 Ok(json!({
                     "rowId": row.get::<_, String>("uid")?,
@@ -185,45 +176,51 @@ pub fn query(query: &Query, limit: usize, offset: usize) -> Value {
                 }))
             },
         )?;
-        let records: Vec<Value> = rows.filter_map(|item| item.ok()).collect();
+        let records: Vec<Value> = rows.collect::<rusqlite::Result<_>>()?;
         Ok(json!({ "records": records, "total": total }))
-    })
-    .and_then(|result| result.ok())
-    .unwrap_or_else(|| json!({ "records": [], "total": 0 }))
+    });
+    match outcome {
+        Some(Ok(value)) => value,
+        Some(Err(error)) => {
+            crate::server::logging::log("[Checkin]", &format!("签到记录查询失败，按空表返回: {error}"));
+            json!({ "records": [], "total": 0 })
+        }
+        None => json!({ "records": [], "total": 0 }),
+    }
 }
 
 /// 按筛选条件删除（「清空筛选结果」），两表各删一遍；无筛选条件的调用**必须**
 /// 由 API 层先过显式 `all=1` 护栏（照抄 logs 的规则，理由见 api::checkin_ledger）。
-/// 返回删除条数之和；库不可用给 None（API 层给 500 信封）。
-pub fn clear_where(query: &Query) -> Option<usize> {
+///
+/// `None` = 库不可用，`Err` = SQL 失败 —— 两者都必须让 API 层报错：删除侧降级成
+/// 0 条会谎报成功，界面以为清掉了。两表放在**同一个事务**里：先删的那张已提交、
+/// 后一张失败会留下半删状态。
+pub fn clear_where(query: &Query) -> Option<rusqlite::Result<usize>> {
     let db = database()?;
     let (where_clause, filter_params) = query.clause();
-    let params_from_json = |values: &[Value]| -> Vec<String> {
-        values.iter().map(value_to_text).collect()
-    };
     db.with_mut(|conn| {
+        let tx = conn.transaction()?;
         let mut removed = 0usize;
         for table in ["checkin_records", "travel_records"] {
             let sql = format!("DELETE FROM {table}{where_clause}");
-            removed += conn
-                .execute(&sql, rusqlite::params_from_iter(params_from_json(&filter_params)))
-                .unwrap_or(0);
+            removed += tx.execute(&sql, rusqlite::params_from_iter(filter_params.iter().map(value_to_text)))?;
         }
-        removed
+        tx.commit()?;
+        Ok(removed)
     })
 }
 
 /// 清空全部（API 层护栏已过），两表各清一遍。返回删除条数之和。
-pub fn clear_all() -> Option<usize> {
+pub fn clear_all() -> Option<rusqlite::Result<usize>> {
     let db = database()?;
     db.with_mut(|conn| {
+        let tx = conn.transaction()?;
         let mut removed = 0usize;
         for table in ["checkin_records", "travel_records"] {
-            removed += conn
-                .execute(&format!("DELETE FROM {table}"), [])
-                .unwrap_or(0);
+            removed += tx.execute(&format!("DELETE FROM {table}"), [])?;
         }
-        removed
+        tx.commit()?;
+        Ok(removed)
     })
 }
 
@@ -330,12 +327,12 @@ mod tests {
         // 带筛选删除只删命中；两表都要被作用到
         assert_eq!(
             clear_where(&Query { keyword: Some("账号二".to_string()), ..Default::default() }),
-            Some(1)
+            Some(Ok(1))
         );
         assert_eq!(query(&Query::default(), 50, 0)["total"], 2);
 
         // 清空全部（两表各一遍）
-        assert_eq!(clear_all(), Some(2));
+        assert_eq!(clear_all(), Some(Ok(2)));
         assert_eq!(query(&Query::default(), 50, 0)["total"], 0);
     }
 }

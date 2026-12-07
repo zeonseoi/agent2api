@@ -81,14 +81,26 @@ pub async fn clear_records(
                 "未指定筛选条件：要清空全部签到记录请显式带 all=1",
             );
         }
-        let removed = checkin_ledger::clear_all().unwrap_or(0);
-        crate::server::logging::log("[Checkin]", &format!("签到记录已全部清空（{removed} 条）"));
-        return ok_json(json!({ "success": true, "removed": removed }));
+        return match checkin_ledger::clear_all() {
+            Some(Ok(removed)) => {
+                crate::server::logging::log("[Checkin]", &format!("签到记录已全部清空（{removed} 条）"));
+                ok_json(json!({ "success": true, "removed": removed }))
+            }
+            // 库不可用 / SQL 失败：删没删得掉说不清，如实报错（查询侧降级为空表是
+            // 安全的，删除侧降级会谎报成功）
+            Some(Err(error)) => {
+                crate::server::logging::log("[Checkin]", &format!("签到记录清空失败: {error}"));
+                crate::server::errors::management_error(500, "签到记录删除失败")
+            }
+            None => crate::server::errors::management_error(500, "签到记录删除失败（库不可用）"),
+        };
     }
     match checkin_ledger::clear_where(&query) {
-        Some(removed) => ok_json(json!({ "success": true, "removed": removed })),
-        // 库不可用：删没删得掉说不清，如实报错（查询侧降级为空表是安全的，
-        // 删除侧降级会谎报成功）
+        Some(Ok(removed)) => ok_json(json!({ "success": true, "removed": removed })),
+        Some(Err(error)) => {
+            crate::server::logging::log("[Checkin]", &format!("签到记录删除失败: {error}"));
+            crate::server::errors::management_error(500, "签到记录删除失败")
+        }
         None => crate::server::errors::management_error(500, "签到记录删除失败（库不可用）"),
     }
 }

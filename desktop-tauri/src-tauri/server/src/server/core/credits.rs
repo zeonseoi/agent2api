@@ -16,12 +16,15 @@
 /// credits 会整个落进来）是 0.01 以上的量级，与噪声隔着十几个数量级。
 /// 取 1e-6 作阈值：远高于任何规模的累加噪声（哪怕是百万级的 credits），
 /// 又远低于一分 credit —— 两者之间没有任何真实取值。
+///
+/// 负余量（各组之和大于总量，只可能来自口径不一致的旧聚合行）同样夹成 0：
+/// 同一行的 requests / tokens / cost 都走 `.max(0)`，这里不夹会给出负数段。
 pub fn residue(total: f64, covered: f64) -> f64 {
     let residue = total - covered;
     if residue.abs() < 1e-6 {
         0.0
     } else {
-        residue
+        residue.max(0.0)
     }
 }
 
@@ -51,5 +54,11 @@ mod tests {
         let tiny = residue(1.0, 0.99);
         assert!(tiny > 0.0, "真实余量不该被夹掉，得到 {tiny}");
         assert!((tiny - 0.01).abs() < 1e-9);
+    }
+
+    /// 各组之和超过总量时给 0，不给负数段（与同一行其它字段的 `.max(0)` 同口径）。
+    #[test]
+    fn residue_clamps_negative_remainder() {
+        assert_eq!(residue(100.0, 120.5), 0.0);
     }
 }

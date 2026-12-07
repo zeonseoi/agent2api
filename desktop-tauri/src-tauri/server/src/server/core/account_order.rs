@@ -447,7 +447,10 @@ fn sort_block(
     };
     // 与 [`sorting`] 同一口径：账号的查询配置改过之后，旧读数不再代表它现在
     // 指向的额度，必须当「没有数据」处理 —— 否则组内会按一份过期余额排序。
+    // 游客账号同理没有自己的额度读数（单家块在 `sort_provider_block` 里也是
+    // `fact = None`）：这里不挡的话，同一个账号进组后到期 / 余额会突然参与排序。
     let fact_of = |account: &Value| -> Option<&Arc<UsageFacts>> {
+        if account.get("isGuest") == Some(&Value::Bool(true)) { return None; }
         let fact = facts.get(routing::account_id(account)?)?;
         let fresh = fact.query_config.is_empty()
             || account.get("usageConfigKey").and_then(Value::as_str).is_none_or(|key| key == fact.query_config);
@@ -459,7 +462,6 @@ fn sort_block(
     };
     let balance_of = |account: &Value| -> Option<AccountSortBalance> {
         if !super::usage_query::supports_usage_provider(routing::provider_of(account)) { return None; }
-        if account.get("isGuest") == Some(&Value::Bool(true)) { return None; }
         fact_of(account).map(|fact| fact.balance.clone())
     };
     // 跨家时余额单位可能不同（积分 / ¥ / 次），而「大优先」只在同单位内可比。

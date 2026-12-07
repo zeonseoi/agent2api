@@ -377,7 +377,7 @@ impl ServerState {
                 None
             }
         };
-        boot_stage::stage("打开数据库")?;
+        boot_stage::stage("打开数据库");
         // 配置快照：**在库就绪之后、迁移之前**装入（理由见上面那段注释）。
         // 搬回来之后它的降级链是「库 → 旧文件 → 默认值」（`config::read_raw`），
         // 于是库里还没配置时（迁移尚未跑、或全新安装）读到的是与改造前一致的
@@ -497,7 +497,7 @@ impl ServerState {
         // 由 `migrate::import_debug` 一次性搬入），所以传的是**同一个 `Db`** ——
         // `Option<Db>`：打不开时报文写入静默丢弃（丢一份调试报文不影响任何业务）。
         core::debug_traffic::init(db.clone());
-        boot_stage::stage("初始化日志与报文存储")?;
+        boot_stage::stage("初始化日志与报文存储");
         // 注意这里**不再有 `config::storage_dirs()`**：三类数据的保存目录
         // （`logDir` / `requestStatsDir` / `debugDir`）已经全部失去消费方 ——
         // 数据都在统一库的配置目录里，各 store 的构造只接 `Db`。
@@ -523,7 +523,7 @@ impl ServerState {
         let auth = AuthService::new(store.clone());
         let login = LoginService::new(store.clone());
         let billing = BillingService::new(auth.clone());
-        boot_stage::stage("初始化账号与鉴权")?;
+        boot_stage::stage("初始化账号与鉴权");
         // 模型目录：**没有本进程的目录对象了**。原先这里持一份 WorkBuddy 的
         // `ModelCatalog`（内置清单 + `/v3/config` 远程刷新 + 按地区分槽的持久化
         // 缓存），随该家的实现整体搬到提供商插件 —— 拉清单是「怎么打上游」，
@@ -535,9 +535,9 @@ impl ServerState {
         // 的 RPC 缓存在这里首次填充），于是首个 `/v1/models` 请求不必等一次 RPC。
         // 必须在上面那次 `install` 之后 —— 账号库先就绪，插件才能读到记录。
         core::providers::adapter::restore_cached_catalogs();
-        boot_stage::stage("预热模型目录")?;
+        boot_stage::stage("预热模型目录");
         let upstream = UpstreamService::new(store.clone(), auth.clone());
-        boot_stage::stage("初始化转发服务")?;
+        boot_stage::stage("初始化转发服务");
 
         // ── 定时签到与软件更新（切片 6）──────────────────────────
         // 两者都是进程级句柄（同 config / logging 的模式）：
@@ -550,7 +550,7 @@ impl ServerState {
         ));
         // 更新管理器：下载目录 `{config_dir}/updates`，与壳侧 update::download_dir() 同源
         let update = core::update::init_global(UpdateManager::new(config_dir.clone()));
-        boot_stage::stage("初始化定时任务")?;
+        boot_stage::stage("初始化定时任务");
 
         // 请求统计：本切片起数据进统一库的 `requests` / `request_daily` 两张表
         // （旧 `requests.jsonl` / `request-daily.jsonl` 由 `migrate::import_requests`
@@ -594,7 +594,7 @@ impl ServerState {
                 sweep_stats.sweep_stale_running();
             }
         });
-        boot_stage::stage("初始化请求统计")?;
+        boot_stage::stage("初始化请求统计");
 
         // ── 账号侧的启动期一次性迁移：**有待迁移数据时整块跳过** ──────
         // 那一组迁移（auth.json 旧登录态、`migrate_startup` 的整队与拆池、
@@ -612,7 +612,7 @@ impl ServerState {
             // `start_background_maintenance` 放进阻塞线程池跑；待迁移数据导入
             // 之后的那一次仍由 `api::upgrade_api` 补调，顺序不变。
         }
-        boot_stage::stage("账号启动迁移")?;
+        boot_stage::stage("账号启动迁移");
 
         let state = Self {
             port,
@@ -638,7 +638,7 @@ impl ServerState {
             upgrade_pending: Arc::new(AtomicBool::new(upgrade_pending)),
             startup_maintenance: Arc::new(AtomicBool::new(false)),
         };
-        boot_stage::stage("构造服务状态")?;
+        boot_stage::stage("构造服务状态");
         logging::log("[Server]", "Agent2API 多提供商本地网关（Rust 进程内服务）启动中…");
         logging::log("[Config]", &format!("API 端口: {}", port));
         logging::log("[Config]", &format!("API 监听地址: {}", host));
@@ -836,7 +836,7 @@ impl ServerState {
         // 的 `redirect_uri` 由插件自己拼），所以先登记端口再起宿主。
         core::plugin_host::set_loopback_port(port);
         core::plugin_host::spawn_bootstrap(state.store.clone());
-        boot_stage::stage("启动后台调度")?;
+        boot_stage::stage("启动后台调度");
 
         Ok(state)
     }
