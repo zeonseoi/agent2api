@@ -83,7 +83,7 @@ impl AutoCheckin {
             if !master_enabled() || !current.enabled {
                 return None;
             }
-            let failed = retry::failed_providers(&self.store, current);
+            let failed = retry::failed_targets(&self.store, current, &providers, &today);
             let due = times::retry_due_providers(current, beijing::now(), &today, &failed);
             providers.retain(|provider| due.contains(provider));
         }
@@ -101,13 +101,13 @@ impl AutoCheckin {
             return None;
         }
         let (mut selected, round) = if retry_round.is_some() {
-            // 只补「今天试过但没签上」的账号：还没到随机时刻的不能抢跑，
-            // 否则区间随机化失效（见 `retry::failed_accounts`）
-            let targets = schedule
+            // 只补「今天试过但没完成」的条目：还没到随机时刻的不能抢跑，
+            // 否则区间随机化失效（见 `retry::failed_entry_keys`）
+            let keys = schedule
                 .as_ref()
-                .map(|current| retry::failed_accounts(&self.store, current))
+                .map(|current| retry::failed_entry_keys(&self.store, current, &providers, &today))
                 .unwrap_or_default();
-            (Some(targets), retry::Round::Other)
+            (Some(keys), retry::Round::Other)
         } else if window_retry {
             (
                 retry::due_accounts_scoped(
@@ -125,9 +125,16 @@ impl AutoCheckin {
         };
         if window_retry {
             let selected = selected.as_mut()?;
-            selected.retain(|id| {
-                self.store.account_provider_of(id).is_some_and(|provider| {
-                    providers.contains(&provider)
+            selected.retain(|entry_key| {
+                let (kind, account_id) = checkin_schedules::target::parse_plan_entry_key(entry_key);
+                self.store.account_provider_of(account_id).is_some_and(|provider| {
+                    let target_key = match kind {
+                        checkin_schedules::target::TargetKind::Daily => provider.clone(),
+                        checkin_schedules::target::TargetKind::Campaign => {
+                            checkin_schedules::target::campaign_key(&provider)
+                        }
+                    };
+                    providers.contains(&target_key)
                         && crate::server::core::plugin_host::serves_provider(&provider)
                 })
             });
@@ -149,21 +156,19 @@ impl AutoCheckin {
             return None;
         }
         if let Some(id) = schedule_id {
-            let selected_targets = checkin::resolve_checkin_targets(&self.store, &providers, None)
-                .ok()
-                .map(|(targets, _)| {
-                    targets
-                        .into_iter()
-                        .filter_map(|account| {
-                            let account_id = account.get("id").and_then(Value::as_str)?;
-                            selected
-                                .as_ref()
-                                .map_or(true, |selected| selected.iter().any(|id| id == account_id))
-                                .then(|| account_id.to_string())
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
+            let selected_targets: Vec<String> =
+                checkin::resolve_schedule_targets(&self.store, &providers)
+                    .into_iter()
+                    .filter_map(|(target_key, account)| {
+                        let account_id = account.get("id").and_then(Value::as_str)?;
+                        let entry_key =
+                            checkin_schedules::target::plan_entry_key(&target_key, account_id);
+                        selected
+                            .as_ref()
+                            .map_or(true, |selected| selected.iter().any(|item| item == &entry_key))
+                            .then_some(entry_key)
+                    })
+                    .collect();
             checkin_schedules::account_plan::mark_attempted(id, &selected_targets, &today);
         }
         // 先落日期再执行：即便签到中途进程被杀，也不会在重启后反复补签
@@ -173,17 +178,13 @@ impl AutoCheckin {
         }
         logging::log("[Checkin]", &format!("⏰ 定时签到开始（{reason}）"));
 
-        let outcome = match checkin::run_checkin_scoped(
+        let outcome = match checkin::run_schedule_targets(
             &self.store,
             &self.billing,
             providers.as_slice(),
-            None,
             reason,
             source,
             selected.as_deref(),
-            // 补签轮：名单内的家（Trae）要穿透插件侧的「本日不再重试」锁，
-            // 否则网关再怎么补，插件也一次上游请求都不发
-            retry_round.is_some(),
         )
         .await
         {
@@ -241,7 +242,7 @@ impl AutoCheckin {
             if retry_round.is_some() {
                 let pending = schedule
                     .as_ref()
-                    .map(|current| retry::failed_providers(&self.store, current))
+                    .map(|current| retry::failed_targets(&self.store, current, &fired_scope, &today))
                     .unwrap_or_default();
                 let done: Vec<String> = fired_scope
                     .iter()

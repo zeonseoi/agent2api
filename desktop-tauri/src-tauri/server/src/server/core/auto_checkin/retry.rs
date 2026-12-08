@@ -4,7 +4,7 @@
 //!   1. **等窗口重试**（本模块的 `due_accounts` / `merge`）：上一轮拿到「中性
 //!      未领取」的账号，等插件给出的 `retryAt`（或条目配置的间隔）到了再签一次。
 //!      它解决的是「窗口没开 / 上游一时没下发」，与「今天还没签过」无关。
-//!   2. **补签轮**（[`failed_accounts`] / [`failed_providers`]）：今天**已经试过
+//!   2. **补签轮**（[`failed_entry_keys`] / [`failed_targets`]）：今天**已经试过
 //!      但没签上**的账号 —— 主轮因风控 / 网络抖动 / 限流失败时，这一轮反复补，
 //!      直到签上为止（退避在 `times::makeup_backoff_ms`）。
 //!
@@ -44,7 +44,7 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use crate::server::core::checkin_schedules::Schedule;
+use crate::server::core::checkin_schedules::{account_plan, target, Schedule};
 use crate::server::core::{account_store::AccountStore, beijing, billing::checkin};
 
 /// 缺省重试间隔（条目没配时用它）
@@ -161,6 +161,13 @@ pub(super) fn limit_of(schedule: Option<&Schedule>) -> i64 {
     schedule.map(|schedule| schedule.retry_limit).unwrap_or(3)
 }
 
+fn row_entry_key(row: &Value) -> Option<&str> {
+    row.get("entryKey")
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
+        .or_else(|| row.get("id").and_then(Value::as_str))
+}
+
 fn retry_at(store: &AccountStore, row: &Value, now: i64, gap_ms: i64) -> Option<i64> {
     if row
         .get("error")
@@ -179,6 +186,13 @@ fn retry_at(store: &AccountStore, row: &Value, now: i64, gap_ms: i64) -> Option<
             .as_i64()
             .filter(|at| *at > 0)
             .map(|at| at.max(now + 30_000));
+    }
+    if row
+        .get("target")
+        .and_then(Value::as_str)
+        .is_some_and(target::is_campaign)
+    {
+        return None;
     }
     let id = row.get("id").and_then(Value::as_str)?;
     let provider = store.account_provider_of(id)?;
@@ -276,7 +290,7 @@ pub(super) fn merge(
     }
     if let Some(rows) = result.get("results").and_then(Value::as_array) {
         for row in rows {
-            let Some(id) = row.get("id").and_then(Value::as_str) else {
+            let Some(id) = row_entry_key(row) else {
                 continue;
             };
             // 本轮真跑过的账号一律先从旧表摘掉，再由 `retry_at` 决定要不要放回 ——
@@ -345,60 +359,83 @@ pub(super) fn exhausted_accounts(previous: Option<&Value>, limit: i64) -> Vec<St
         .collect()
 }
 
-/// 今天**尝试过但没签上**的账号（补签轮的目标集合）。
+/// 今天**尝试过但没完成**的条目 entry key（补签轮的目标集合）。
 ///
 /// ── 为什么只收「试过的」（改之前先读）────────────────────────
-/// 「今天还没签上的所有账号」里包含**随机时刻还没到、一次都没跑过**的那些。
-/// 拿它当补签目标，补签会抢在账号的随机时刻之前把它签掉，区间随机化就失效了。
-/// 改造前补签点定在「区间结束」，所以碰不到这个问题；现在补签要提前到
-/// 「首次失败 + 间隔」，就必须只收 `attempted_at` 非空且今天仍未签上的账号。
-pub(super) fn failed_accounts(store: &AccountStore, schedule: &Schedule) -> Vec<String> {
-    let today = beijing::today_key();
+/// 官方的 [`unsigned_entry_keys`] 收的是「今天还没完成的全部条目」，里面包含
+/// **随机时刻还没到、一次都没跑过**的那些。拿它当补签目标，补签会抢在账号的
+/// 随机时刻之前把它签掉，区间随机化就失效了。改造前补签点定在「区间结束」，
+/// 所以碰不到这个问题；现在补签要提前到「首次失败 + 间隔」，就必须只收
+/// `accountPlan` 里 `attempted_at` 非空的那部分。
+///
+/// 完成判据（每日签到看账号 `checked_in_today`、限时活动看当天 `completed_at`）
+/// 直接复用官方那份，两边不会给出矛盾结论。
+pub(super) fn failed_entry_keys(
+    store: &AccountStore,
+    schedule: &Schedule,
+    targets: &[String],
+    today: &str,
+) -> Vec<String> {
     if schedule.account_plan.date != today {
         return Vec::new();
     }
-    let snapshot = store.list_accounts();
-    let Some(items) = snapshot.get("accounts").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    let signed: std::collections::BTreeMap<&str, bool> = items
-        .iter()
-        .filter_map(|account| {
-            let id = account.get("id").and_then(Value::as_str)?;
-            Some((
-                id,
-                crate::server::core::account_store::checkin_state::checked_in_today(account),
-            ))
+    unsigned_entry_keys(store, schedule, targets, today)
+        .into_iter()
+        .filter(|key| {
+            schedule
+                .account_plan
+                .accounts
+                .get(key)
+                .is_some_and(|planned| planned.attempted_at.is_some())
         })
-        .collect();
-    schedule
-        .account_plan
-        .accounts
-        .iter()
-        .filter(|(_, planned)| planned.attempted_at.is_some())
-        .filter(|(_, planned)| schedule.providers.iter().any(|item| item == &planned.provider))
-        .filter(|(id, _)| signed.get(id.as_str()) == Some(&false))
-        .map(|(id, _)| id.clone())
         .collect()
 }
 
-/// 今天还有「试过但没签上」账号的那几家（补签退避的判据）。
+/// 今天还有「试过但没完成」条目的那些目标（补签退避的判据）。
 ///
-/// 与 [`failed_accounts`] 同一份口径，只是按家归并：补签轮结束后要知道哪几家
-/// 还要按退避再来一次。
-pub(super) fn failed_providers(store: &AccountStore, schedule: &Schedule) -> Vec<String> {
-    let today = beijing::today_key();
-    if schedule.account_plan.date != today {
-        return Vec::new();
+/// 与 [`failed_entry_keys`] 同一份口径，只是按目标键归并：补签轮结束后要知道
+/// 哪几个目标（`<provider>` 或 `campaign:<provider>`）还要按退避再来一次。
+pub(super) fn failed_targets(
+    store: &AccountStore,
+    schedule: &Schedule,
+    targets: &[String],
+    today: &str,
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for key in failed_entry_keys(store, schedule, targets, today) {
+        let Some(planned) = schedule.account_plan.accounts.get(&key) else { continue };
+        if !out.iter().any(|item| item == &planned.provider) {
+            out.push(planned.provider.clone());
+        }
     }
-    let failed = failed_accounts(store, schedule);
-    schedule
-        .account_plan
-        .accounts
-        .iter()
-        .filter(|(id, _)| failed.iter().any(|item| item == *id))
-        .map(|(_, planned)| planned.provider.clone())
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .collect()
+    out
+}
+
+/// 补签轮待补的目标 entry key 集合：
+/// - 每日签到目标沿用账号的 `checked_in_today` 判据；
+/// - 限时活动目标看当天 `accountPlan` 中是否已标记 `completed_at`（未完成/失败/未开窗的会再查一次）。
+pub(super) fn unsigned_entry_keys(
+    store: &AccountStore,
+    schedule: &Schedule,
+    targets: &[String],
+    today: &str,
+) -> Vec<String> {
+    let completed = account_plan::completed_entry_keys(schedule, today);
+    let mut keys = Vec::new();
+    for (target_key, account) in checkin::resolve_schedule_targets(store, targets) {
+        let Some(account_id) = account.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let entry_key = target::plan_entry_key(&target_key, account_id);
+        let done = match target::kind_of(&target_key) {
+            target::TargetKind::Daily => {
+                crate::server::core::account_store::checkin_state::checked_in_today(&account)
+            }
+            target::TargetKind::Campaign => completed.contains(&entry_key),
+        };
+        if !done && !keys.iter().any(|existing| existing == &entry_key) {
+            keys.push(entry_key);
+        }
+    }
+    keys
 }
