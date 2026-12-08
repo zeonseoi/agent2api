@@ -316,7 +316,8 @@ pub fn write_result(account_id: &str, outcome: &UsageOutcome, query_config: &str
             crate::server::core::limiter::sources::note(account_id, usage, query_config);
             crate::server::core::account_order::note_usage(account_id, usage, query_config);
             // 积分快照（本地定制）：在 `with_mut` 闭包之外调用，内部自己取库锁，不重入。
-            crate::server::core::credit_snapshots::record(account_id, usage, now);
+            // fork 入口：官方形状原样转交，没有 `creditUsed` 的读数先合成一条合计钱包。
+            crate::server::core::credit_snapshots_fork::record(account_id, usage, now);
             crate::server::core::daily_credit_burn::record(account_id, usage, now);
         }
     }
