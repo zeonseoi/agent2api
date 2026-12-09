@@ -182,6 +182,7 @@
       "js 之前引入）。": "The sidebar layout module did not load (ui/sidebar-layout.js must be included before app.js)."
     }
   },
+  "侧边栏布局模块未加载（ui/sidebar-layout.js 应在 app.js 之前引入）。": "The sidebar layout module did not load (ui/sidebar-layout.js must be included before app.js).",
   "侧边栏没有显示任何菜单。到「设置 → 显示 → 侧边栏菜单」里打开需要的项。": "No menus are shown in the sidebar. Turn on the ones you need under Settings → Display → Sidebar menus.",
   "侧边栏菜单": "Sidebar menus",
   "保存中": "Saving",
@@ -1002,6 +1003,7 @@
       }
     }
   },
+  "监听 127.0.0.1": "Listening on 127.0.0.1",
   "目录与同步": "Directories & Sync",
   "目录地址": "Catalog URL",
   "直接加载兼容的 Magpie / OpenCode v1 提供商包，多个插件共用一个 Bun 进程。": "Load compatible Magpie / OpenCode v1 provider packages directly. Multiple plugins share one Bun process.",
