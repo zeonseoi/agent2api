@@ -284,6 +284,19 @@
     } else {
       throw new CaptchaError(t('验证码组件不可用，请重试'));
     }
+    // ── 静默求解（自动签到等无人值守场景）────────────────────────
+    // 触发后先让 SDK 自己走无痕校验：通过时 `captchaVerifyCallback` 会直接 settle，
+    // 根本不会出现滑块。只有被退回、真的弹出滑块时，求解器才接手 —— 它把弹窗挪到
+    // 屏幕外，按人工轨迹拖完，令牌照旧由 SDK 签发。
+    if (flow.silent) {
+      const slider = window.wbCaptchaSlider;
+      if (!slider?.solveShown) throw new CaptchaError(t('验证码组件不可用，请重试'));
+      void slider.solveShown({ signal: flow.signal }).then(solved => {
+        if (!solved && current(flow)) {
+          window.wbApp?.debug?.('[AliyunCaptcha] 静默求解未完成，等待超时收口');
+        }
+      }).catch(() => {});
+    }
   }
 
   function solve(config, request, signal, options = {}) {
@@ -297,6 +310,8 @@
     return new Promise((resolve, reject) => {
       const flow = {
         protocol: options.protocol === 'v3' ? 'v3' : 'v2',
+        // 静默模式（见 `solveSilently`）：不等人拖，由 `wbCaptchaSlider` 自动求解。
+        silent: options.silent === true,
         elementId: `aliyun-captcha-element-${id}`,
         buttonId: `aliyun-captcha-trigger-${id}`,
         request, signal, resolve, reject, timer: 0, instance: null,
@@ -326,8 +341,29 @@
     return solve(config, request, signal, { ...options, protocol });
   };
 
+  /**
+   * 静默求解：`requestToken` 的同形接口（同样返回 `{param}`），区别只在交互 ——
+   * 滑块出现时由 `wbCaptchaSlider` 按人工轨迹自动拖完，弹窗全程在屏幕外。
+   *
+   * 用于自动签到这类「人不在场」的领取。无痕能过就仍然是无痕，一次点击都没有；
+   * 只有被风控退回、真的弹出滑块时才走自动拖动。令牌始终由 SDK 真实签发，
+   * 不做任何伪造，所以服务端看不出它来自脚本。
+   */
+  function solveSilently(config, signal, options = {}) {
+    let captured = null;
+    const request = async param => {
+      captured = param;
+      return { captchaResult: true, bizResult: true };
+    };
+    return solve(config, request, signal, {
+      ...options,
+      protocol: (options.protocol || config?.protocol) === 'v2' ? 'v2' : 'v3',
+      silent: true,
+    }).then(() => (typeof captured === 'string' && captured ? { param: captured } : null));
+  }
+
   window.addEventListener('pagehide', () => {
     if (active) settle(active, null, new CaptchaCancelledError());
   });
-  window.wbAliyunCaptcha = { solve, requestToken, cancel, isBusy: () => active !== null, CaptchaError, CaptchaCancelledError };
+  window.wbAliyunCaptcha = { solve, solveSilently, requestToken, cancel, isBusy: () => active !== null, CaptchaError, CaptchaCancelledError };
 })();

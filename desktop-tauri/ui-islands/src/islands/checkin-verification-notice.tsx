@@ -10,13 +10,20 @@ type Verification = {
   accountName: string
   planName: string
   phase: string
+  /** 宿主下发的触发来源：`false` = 无人值守（定时 / 启动补签），不打扰用户。 */
+  manual?: boolean
 }
 
 type VerificationWindow = {
   wbZcodeClaimVerification?: { cancel(): void; status(): Verification | null }
 }
 
-/** 常驻提示不抢焦点，阿里云弹出的滑块继续由用户本人操作。 */
+/**
+ * 常驻提示不抢焦点，阿里云弹出的滑块继续由用户本人操作。
+ *
+ * 无人值守的领取（定时签到 / 启动补签）在屏幕外静默求解：没有人需要去拖，
+ * 也不该在右下角跳出一张「正在验证」的卡 —— `manual === false` 时整块不渲染。
+ */
 export function CheckinVerificationNotice() {
   const api = () => (window as unknown as VerificationWindow).wbZcodeClaimVerification
   const [state, setState] = React.useState<Verification | null>(() => api()?.status() || null)
@@ -26,7 +33,7 @@ export function CheckinVerificationNotice() {
     update()
     return () => window.removeEventListener('zcode-claim-verification', update)
   }, [])
-  if (!state) return null
+  if (!state || state.manual === false) return null
   const submitting = state.phase === 'submitting'
   const isZcode = !state.provider || state.provider === 'zcode' || state.provider === 'zcode-intl'
   const heading = isZcode

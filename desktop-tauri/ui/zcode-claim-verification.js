@@ -90,10 +90,17 @@
     if (!current(flow) || flow.controller.signal.aborted) throw cancelled();
   }
 
-  function canVerify() {
+  function canVerify(task) {
     if (Date.now() < pausedUntil) return false;
-    if (!window.wbAliyunCaptcha?.requestToken || window.wbAliyunCaptcha.isBusy()) return false;
-    if (window.workbuddyDesktop?.platform === 'web' && document.visibilityState !== 'visible') return false;
+    const captcha = window.wbAliyunCaptcha;
+    if (!captcha || captcha.isBusy()) return false;
+    // ── 无人值守的领取（定时签到 / 启动补签）：静默求解，不弹窗 ──────
+    // `solveSilently` 在屏幕外把滑块拖完，既不需要页面可见，也不占用户注意力。
+    if (task?.manual === false) return typeof captcha.solveSilently === 'function';
+    if (typeof captcha.requestToken !== 'function') return false;
+    // 交互式验证必须「人在场」：页面不可见就不接任务，别把滑块弹进托盘。
+    // 旧版只判了 web 平台，桌面端最小化后照样会弹。
+    if (document.visibilityState !== 'visible') return false;
     return !document.querySelector('[data-slot="dialog-content"][data-open], [data-slot="alert-dialog-content"][data-open], [data-slot="sheet-content"][data-open]');
   }
 
@@ -114,6 +121,7 @@
     if (!raw || typeof raw !== 'object' || !text(raw.requestId) || !text(raw.accountId) || !text(raw.planId)
       || raw.provider !== account.provider || raw.accountId !== account.id
       || Object.prototype.hasOwnProperty.call(raw, 'clientId') && raw.clientId !== clientId
+      || Object.prototype.hasOwnProperty.call(raw, 'manual') && typeof raw.manual !== 'boolean'
       || !Number.isFinite(raw.remainingMs) || raw.remainingMs <= 0 || !Number.isFinite(raw.expiresAt) || raw.expiresAt <= 0) {
       throw new Error('invalid_claim_task');
     }
@@ -122,7 +130,10 @@
     if (Object.prototype.hasOwnProperty.call(raw, 'configId') && raw.configId !== binding?.configId) throw new Error('invalid_claim_binding');
     return {
       task: Object.freeze({ requestId: raw.requestId, provider: raw.provider, accountId: raw.accountId, planId: raw.planId,
-        planName: text(raw.planName) ? raw.planName : raw.planId, remainingMs: raw.remainingMs, expiresAt: raw.expiresAt, config }),
+        planName: text(raw.planName) ? raw.planName : raw.planId, remainingMs: raw.remainingMs, expiresAt: raw.expiresAt,
+        // 宿主只在本次领取确实有触发来源时才下发（`checkin.claim`）；`claim` /
+        // `admin.action` 没有这个键，保持 undefined = 「不区分来源」。
+        manual: raw.manual === true ? true : raw.manual === false ? false : undefined, config }),
       binding,
     };
   }
@@ -228,7 +239,12 @@
         return;
       }
       if (result?.supported === false) { delay = list.length > 1 || watching ? interval : IDLE_MS; return; }
-      if (!active && result?.task && selectedReady && canVerify()) void verify(taskOf(result.task, selected), bridge, epoch, startedAt);
+      // 接不接这个任务由 `canVerify(task)` 按任务本身判定：`ready` 只用于向宿主
+      // 上报「界面现在能不能做交互式验证」，无人值守的静默求解不受它限制。
+      if (!active && result?.task) {
+        const candidate = taskOf(result.task, selected);
+        if (canVerify(candidate.task)) void verify(candidate, bridge, epoch, startedAt);
+      }
     } catch {
       // 不重试领取或回传票据；下一拍只发新的只读账号轮询。
       delay = active || watching ? interval : IDLE_MS;
@@ -278,7 +294,9 @@
     const account = accounts().find(account => account.id === task.accountId && account.provider === task.provider);
     const providerLabel = window.wbProviders?.labelOf?.(task.provider) || task.provider;
     const info = { requestId: task.requestId, provider: task.provider, providerLabel, accountId: task.accountId,
-      accountName: account?.displayName || account?.name || task.accountId, planName: task.planName };
+      accountName: account?.displayName || account?.name || task.accountId, planName: task.planName,
+      // 无人值守的静默求解不弹提示卡：用户不该被「正在验证」打扰，也没有人需要去拖。
+      manual: task.manual };
     const phase = next => {
       if (current(flow) && !controller.signal.aborted && performance.now() < flow.deadline) publish({ ...info, phase: next });
     };
@@ -315,7 +333,15 @@
           || ['prefix', 'sceneId', 'region'].some(key => official[key] !== task.config[key])) throw new Error('legacy_claim_changed');
         flow.validated = true;
       }
-      if (flow.task.config.protocol === 'v2' && typeof window.wbAliyunCaptcha?.solve === 'function') {
+      if (flow.task.manual === false && typeof window.wbAliyunCaptcha?.solveSilently === 'function') {
+        // 无人值守：屏幕外静默求解（无痕优先，被退回才自动拖滑块），只产出一个
+        // 令牌，没有后续租约链 —— 自动签到不该为了多领一份而再弹一次。
+        const token = await abortable(window.wbAliyunCaptcha.solveSilently(flow.task.config, controller.signal, {
+          protocol: flow.task.config.protocol === 'v3' ? 'v3' : 'v2',
+          onPhase: phase,
+        }), controller.signal);
+        await submitVerifiedParam(token?.param);
+      } else if (flow.task.config.protocol === 'v2' && typeof window.wbAliyunCaptcha?.solve === 'function') {
         await abortable(window.wbAliyunCaptcha.solve(flow.task.config, async param => {
           const accepted = await submitVerifiedParam(param);
           if (!accepted) return { captchaResult: true, bizResult: true };

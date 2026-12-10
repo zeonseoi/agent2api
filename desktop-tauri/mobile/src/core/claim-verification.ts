@@ -36,6 +36,8 @@ type VerifiedTask = {
   planName: string
   remainingMs: number
   expiresAt: number
+  /** 宿主下发的触发来源：`false` = 无人值守（定时 / 启动补签）；缺省 = 不区分。 */
+  manual?: boolean
   config: {
     enabled: boolean
     engine: string
@@ -214,7 +216,8 @@ function parseTask(raw: unknown, account: { id: string; provider: string }): Ver
     r.remainingMs <= 0 ||
     typeof r.expiresAt !== 'number' ||
     !Number.isFinite(r.expiresAt) ||
-    r.expiresAt <= 0
+    r.expiresAt <= 0 ||
+    (r.manual !== undefined && typeof r.manual !== 'boolean')
   ) {
     return null
   }
@@ -245,6 +248,7 @@ function parseTask(raw: unknown, account: { id: string; provider: string }): Ver
     planName: text(r.planName) ? r.planName : r.planId,
     remainingMs: r.remainingMs,
     expiresAt: r.expiresAt,
+    manual: r.manual === true ? true : r.manual === false ? false : undefined,
     configId: cfg.configId,
     config: {
       enabled: true,
@@ -312,7 +316,11 @@ function schedule(delay: number): void {
 }
 
 async function runVerify(task: VerifiedTask, epoch: number, startedAt: number): Promise<void> {
-  if (active || epoch !== generation) return
+  // 无人值守的领取（定时签到 / 启动补签）在手机上不求解：屏幕外拖动依赖
+  // `ui/captcha-slider.js`，而手机端产物不带它；这里直接放手，让租约自然到期、
+  // 插件落 captcha 档。桌面端会把这类任务交给静默求解器（见
+  // ui/zcode-claim-verification.js 的 canVerify）。
+  if (active || epoch !== generation || task.manual === false) return
   const remaining = Math.min(50_000, task.remainingMs) - (performance.now() - startedAt)
   if (remaining <= 1000 || !rememberTask(task)) return
   const controller = new AbortController()

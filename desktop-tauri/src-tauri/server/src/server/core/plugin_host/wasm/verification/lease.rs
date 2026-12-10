@@ -71,6 +71,17 @@ pub(crate) struct Owner {
     store: AccountStore,
     account: String,
     provider: String,
+    /// 这次领取是谁发起的：`Some(false)` 是**无人值守**（定时签到 / 启动补签），
+    /// `Some(true)` 是用户在面板上点的，`None` 表示这条 RPC 没有这个概念
+    /// （`claim` / `admin.action` 的领奖按钮）。
+    ///
+    /// ── 为什么要把它带到租约里 ─────────────────────────────
+    /// 界面侧唯一能判断「该不该弹风控滑块」的依据就是它。没有这个字段时，
+    /// 凌晨的定时签到与用户点「立即全部签到」在 `/api/zcode/claim-verification`
+    /// 的轮询里长得一模一样，于是无人值守的批次也会把滑块弹到用户脸上。
+    /// 只下发、不据此拒绝：拦截交给界面（以及插件自己按 `manual` 早退），
+    /// 避免宿主替提供商决定「这次签到要不要人」。
+    manual: Option<bool>,
 }
 
 impl Owner {
@@ -87,7 +98,7 @@ impl Owner {
         Ok(Some(Self { life: Arc::new(Life { id, host: Arc::downgrade(&current), shared: Arc::downgrade(shared),
             generation: host.generation.load(Ordering::Acquire), deadline: Instant::now() + timeout,
             cancel: shared.cancel.child_token() }), store: plugin_accounts::shared().ok_or_else(unavailable)?,
-            account, provider: provider.clone() }))
+            account, manual: params["manual"].as_bool(), provider: provider.clone() }))
     }
 
     async fn snapshot(&self) -> Result<Value, proto::WireError> {
@@ -151,6 +162,8 @@ struct Entry {
     deadline: Instant,
     expires: i64,
     client: Option<String>,
+    /// 见 [`Owner::manual`]：随任务下发给界面，界面据此决定要不要拉起风控组件。
+    manual: Option<bool>,
     phase: Phase,
     meta: Option<Value>,
     end: CancellationToken,
@@ -250,7 +263,7 @@ impl Context {
                     let namespace = input.state.namespace(&binding);
                     leases.entries.insert(id.clone(), Entry { owner: Arc::downgrade(&owner.life), owner_id: owner.life.id,
                         binding, slot: input.state, namespace, plan: input.plan_id, config: input.config_id,
-                        deadline, expires, client: None, phase: Phase::Waiting, meta: None, end: end.clone() });
+                        deadline, expires, client: None, manual: owner.manual, phase: Phase::Waiting, meta: None, end: end.clone() });
                 }
                 let request = id.clone();
                 let cancel = owner.life.cancel.clone();
@@ -388,9 +401,15 @@ pub(in crate::server::core::plugin_host::wasm) fn project(call: &VerificationCal
         .filter(|(_, entry)| entry.binding.caller(call) && entry.phase == Phase::Waiting && entry.client.as_deref() == call.payload["clientId"].as_str())
         .and_then(|(id, entry)| state.value(&entry.namespace, &entry.slot.key).map(|value| (id, entry, &value["request"])))
         .filter(|(id, _, request)| request["requestId"] == *id)
-        .map(|(_, entry, request)| json!({ "requestId": request["requestId"], "provider": entry.binding.provider,
-            "accountId": entry.binding.account, "planId": entry.plan, "planName": request["planName"],
-            "expiresAt": entry.expires, "remainingMs": entry.deadline.saturating_duration_since(Instant::now()).as_millis() as u64,
-            "config": request["config"] })).unwrap_or(Value::Null);
+        .map(|(_, entry, request)| {
+            let mut task = json!({ "requestId": request["requestId"], "provider": entry.binding.provider,
+                "accountId": entry.binding.account, "planId": entry.plan, "planName": request["planName"],
+                "expiresAt": entry.expires, "remainingMs": entry.deadline.saturating_duration_since(Instant::now()).as_millis() as u64,
+                "config": request["config"] });
+            // 只在本次调用确实有「触发来源」时才下发这个键。写成 `null` 会让界面
+            // 把「不区分来源」误读成「自动」，反过来把 ZCode 的手动领取也挡住。
+            if let Some(manual) = entry.manual { task["manual"] = json!(manual); }
+            task
+        }).unwrap_or(Value::Null);
     Ok(json!({ "supported": true, "pollMs": 5000, "active": !task.is_null(), "task": task }))
 }
