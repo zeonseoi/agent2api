@@ -104,6 +104,23 @@
     return !document.querySelector('[data-slot="dialog-content"][data-open], [data-slot="alert-dialog-content"][data-open], [data-slot="sheet-content"][data-open]');
   }
 
+  /**
+   * 轮询时上报给宿主的 `ready`：此刻能否接任务。
+   *
+   * 不能直接复用 `canVerify()`：它在没有任务上下文时按「交互式」口径判定，要求
+   * 页面可见。窗口收进托盘后它恒为 false，插件那边的 `check_client_ready` 就
+   * 认定「没有可用的验证码界面」，定时签到在 `prepare()` 里直接 428 落 captcha
+   * 档，静默求解器一次都不会被调用。静默求解本来就不需要页面可见，所以这里
+   * 只要具备求解能力就报 ready；真正接不接仍由 `canVerify(task)` 按任务来源
+   * 决定（手动任务在隐藏窗口下依然拒绝，不会被弹到托盘）。
+   */
+  function canPoll() {
+    if (Date.now() < pausedUntil) return false;
+    const captcha = window.wbAliyunCaptcha;
+    if (!captcha || captcha.isBusy()) return false;
+    return canVerify() || typeof captcha.solveSilently === 'function';
+  }
+
   function bindingOf(config, accountId, provider) {
     if (!config || typeof config !== 'object' || Array.isArray(config) || config.enabled !== true
       || ![config.prefix, config.sceneId, config.region].every(text)) throw new Error('invalid_claim_config');
@@ -206,7 +223,7 @@
     polling = true;
     const epoch = generation;
     const origin = window.location.origin;
-    const selectedReady = !owned && canVerify();
+    const selectedReady = !owned && canPoll();
     const startedAt = performance.now();
     const interval = !owned && watching ? WATCH_POLL_MS : POLL_MS;
     nextPollAt = Date.now() + interval;
