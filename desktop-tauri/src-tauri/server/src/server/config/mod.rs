@@ -67,6 +67,7 @@ use crate::server::db::Db;
 
 pub(crate) mod account_groups;
 mod account_sort;
+mod provider_groups;
 mod assistant_config;
 pub(crate) mod captcha;
 pub(crate) mod compact_routes;
@@ -97,6 +98,10 @@ pub(crate) mod usage_schedule;
 pub use account_sort::{
     account_sort_settings, save_account_sort, validate_account_sort, AccountSortRule, AccountSortSettings,
     AddedSortDirection, BalanceSortDirection, CreditSortDirection,
+};
+pub use provider_groups::{
+    normalize_and_validate as normalize_provider_groups, provider_groups_settings, save_provider_groups,
+    ProviderCustomGroup, ProviderGroupsSettings,
 };
 pub use assistant_config::*;
 pub use privacy_config::{save_privacy_settings, PrivacySaveError, KEY_PRIVACY_REDACTION};
@@ -194,6 +199,7 @@ pub struct RuntimeConfig {
     /// 账号统一排序组（账号页「统一排序组」区域）。只被路由读取时使用，
     /// 不参与任何后台任务的账号枚举 —— 见 `account_groups` 模块头。
     account_groups: std::sync::Arc<account_groups::AccountGroups>,
+    provider_groups: std::sync::Arc<ProviderGroupsSettings>,
     model_rules: std::sync::Arc<crate::server::core::model_rules::ModelRules>,
     custom_providers: std::sync::Arc<Vec<Value>>,
     /// 事件日志的保存目录（原始配置值；None = 未设置，用配置目录）。
@@ -636,6 +642,7 @@ fn build(raw: Map<String, Value>) -> RuntimeConfig {
         vision_compat: vision_compat::from_raw(&raw),
         account_sort: account_sort::from_raw(&raw),
         account_groups: account_groups::from_raw(&raw),
+        provider_groups: provider_groups::from_raw(&raw),
         model_rules: std::sync::Arc::new(crate::server::core::model_rules::ModelRules::from_raw(&raw)),
         custom_providers: std::sync::Arc::new(crate::server::core::custom_providers::parse_items_from_raw(&raw)),
         log_dir: string_field(&raw, KEY_LOG_DIR),
@@ -1570,6 +1577,24 @@ pub fn set_locale(locale: &str) -> bool {
     })
 }
 
+/// 读取「新导入/添加的账号默认设为禁用」开关（默认 false）。
+pub fn new_accounts_disabled_by_default() -> bool {
+    current()
+        .raw
+        .get(KEY_NEW_ACCOUNTS_DISABLED_BY_DEFAULT)
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+/// 更新「新导入/添加的账号默认设为禁用」开关，立即生效。
+pub fn set_new_accounts_disabled_by_default(enabled: bool) -> bool {
+    update(|config| {
+        config
+            .raw
+            .insert(KEY_NEW_ACCOUNTS_DISABLED_BY_DEFAULT.to_string(), Value::Bool(enabled));
+    })
+}
+
 /// 记住本次请求用的模型（对应 Node 版 rememberRequestModel：仅在变化时写盘）
 pub fn remember_request_model(model: &str) {
     let trimmed = model.trim();
@@ -1628,6 +1653,9 @@ pub(crate) fn update_raw_field_with(key: &str, mutate: impl FnOnce(&mut Value)) 
         }
         if key == account_groups::KEY_ACCOUNT_GROUPS {
             config.account_groups = account_groups::from_raw(&config.raw);
+        }
+        if key == provider_groups::KEY_PROVIDER_GROUPS {
+            config.provider_groups = provider_groups::from_raw(&config.raw);
         }
         if key == usage_schedule::KEY_USAGE_SCHEDULE {
             config.usage_schedule = usage_schedule::from_raw(&config.raw);
@@ -2079,6 +2107,13 @@ pub fn set_routing(patch: RoutingPatch) -> bool {
         }
         if let Some(enabled) = patch.breaker_enabled {
             write_bool(KEY_ROUTING_BREAKER_ENABLED, enabled, &mut next.breaker_enabled);
+        }
+        if let Some(enabled) = patch.provider_prefixed_models {
+            write_bool(
+                KEY_ROUTING_PROVIDER_PREFIXED_MODELS,
+                enabled,
+                &mut next.provider_prefixed_models,
+            );
         }
         if let Some(count) = patch.breaker_threshold {
             config

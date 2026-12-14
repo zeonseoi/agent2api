@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, HashMap};
 use rusqlite::{params, Connection};
 
 use super::record::{AccountAccum, DailyEntry, ModelAccum, ProviderAccum};
-use super::source::{ApiKeyAccum, ClientAccum};
+use super::source::{ApiKeyAccum, ClientAccum, ClientIpAccum};
 
 /// `request_daily` 的列顺序（所有 SELECT 都按这个顺序取，`decode_daily`
 /// 依赖它；不写 `SELECT *` 的理由同 `sql::REQUEST_COLUMNS`）
@@ -30,7 +30,7 @@ use super::source::{ApiKeyAccum, ClientAccum};
 /// 所以永远显式列名。
 const DAILY_COLUMNS: &str = "date, requests, successful, tokens, cache_hit_tokens, \
      cache_input_tokens, model_tokens, provider_stats, account_stats, client_stats, api_key_stats, \
-     source_stats_version, cost_usd, unpriced_requests, credits";
+     source_stats_version, cost_usd, unpriced_requests, client_ip_stats, credits";
 
 /// JSON 数组列 → `Vec<T>`。解析失败或内容不是数组时退化成空表。
 ///
@@ -63,11 +63,12 @@ fn decode_daily(row: &rusqlite::Row<'_>) -> rusqlite::Result<DailyEntry> {
         provider_stats: decode_accum::<ProviderAccum>(&provider_stats),
         account_stats: decode_accum::<AccountAccum>(&account_stats),
         client_stats: decode_accum::<ClientAccum>(&row.get::<_, String>(9)?),
+        client_ip_stats: decode_accum::<ClientIpAccum>(&row.get::<_, Option<String>>(14)?.unwrap_or_default()),
         api_key_stats: decode_accum::<ApiKeyAccum>(&row.get::<_, String>(10)?),
         source_stats_version: row.get(11)?,
         cost_usd: row.get::<_, Option<f64>>(12)?.unwrap_or(0.0),
         unpriced_requests: row.get::<_, Option<i64>>(13)?.unwrap_or(0),
-        credits: row.get::<_, Option<f64>>(14)?.unwrap_or(0.0),
+        credits: row.get::<_, Option<f64>>(15)?.unwrap_or(0.0),
     })
 }
 
@@ -116,8 +117,8 @@ pub(super) fn upsert_daily(conn: &Connection, day: &DailyEntry) -> rusqlite::Res
     conn.execute(
         "INSERT INTO request_daily (date, requests, successful, tokens, cache_hit_tokens, \
          cache_input_tokens, model_tokens, provider_stats, account_stats, client_stats, api_key_stats, \
-         source_stats_version, cost_usd, unpriced_requests, credits) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15) \
+         source_stats_version, cost_usd, unpriced_requests, client_ip_stats, credits) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16) \
          ON CONFLICT(date) DO UPDATE SET requests = excluded.requests, \
          successful = excluded.successful, tokens = excluded.tokens, \
          cache_hit_tokens = excluded.cache_hit_tokens, \
@@ -126,7 +127,7 @@ pub(super) fn upsert_daily(conn: &Connection, day: &DailyEntry) -> rusqlite::Res
          account_stats = excluded.account_stats, client_stats = excluded.client_stats, \
          api_key_stats = excluded.api_key_stats, source_stats_version = excluded.source_stats_version, \
          cost_usd = excluded.cost_usd, unpriced_requests = excluded.unpriced_requests, \
-         credits = excluded.credits",
+         client_ip_stats = excluded.client_ip_stats, credits = excluded.credits",
         params![
             day.date,
             day.requests,
@@ -142,6 +143,7 @@ pub(super) fn upsert_daily(conn: &Connection, day: &DailyEntry) -> rusqlite::Res
             day.source_stats_version,
             day.cost_usd,
             day.unpriced_requests,
+            encode_accum(&day.client_ip_stats),
             day.credits,
         ],
     )?;

@@ -1435,5 +1435,14 @@
   "，只对 OpenCode Zen 这类上游有意义，别的家请关掉。": ", o que só faz sentido para upstreams como o OpenCode Zen; desligue esta opção para os outros.",
   "，已达到上限": ", limite atingido",
   "：到「网络代理」页的「订阅管理」里点「同步 Clash Verge」把出口导进池后即可选 —— 那样能集中测试、也能被多个账号共用。": ": acesse a página 「Proxy de rede」, abra 「Gerenciar assinaturas」 e clique em 「Sincronizar Clash Verge」 para importar as saídas para o pool; assim elas poderão ser selecionadas — desse jeito é possível testar de forma centralizada e compartilhar entre várias contas.",
-  "；": "; "
+  "；": "; ",
+  "不限额": "Ilimitado",
+  "点击查看查询明细或处理失败项": "Clique para ver detalhes ou tratar falhas",
+  "点击查看实时进度与明细": "Clique para ver progresso e detalhes",
+  "点击停止查询「{name}」余额": "Clique para parar a consulta de \"{name}\"",
+  "忽略": "Ignorar",
+  "可随时关闭浮层，查询将在后台继续": "Pode fechar; a consulta continua em segundo plano",
+  "另有 {n} 个账号未在明细中展开": "Mais {n} contas não exibidas aqui",
+  "批量余额查询状态": "Status da consulta em lote",
+  "全部成功后会自动收起": "Fecha automaticamente após tudo concluir"
 }

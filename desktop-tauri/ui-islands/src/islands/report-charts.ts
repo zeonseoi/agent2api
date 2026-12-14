@@ -79,6 +79,7 @@ export type StatsSummary = {
   accounts?: StatsGroup[]
   models?: StatsGroup[]
   clients?: StatsGroup[]
+  clientIps?: StatsGroup[]
   apiKeys?: StatsGroup[]
   apiKeyDetail?: { filterValue?: string; label?: string; requests?: number; totalTokens?: number; costUsd?: number; unpricedRequests?: number; detailsComplete?: boolean; clients?: StatsGroup[]; models?: StatsGroup[] } | null
   clientDetail?: { id?: string; label?: string; requests?: number; totalTokens?: number; costUsd?: number; unpricedRequests?: number; apiKeysComplete?: boolean; modelsComplete?: boolean; apiKeys?: StatsGroup[]; models?: StatsGroup[] } | null

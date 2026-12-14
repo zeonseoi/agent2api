@@ -96,7 +96,7 @@ function DonutGrid({ metric, models, providers, accounts, settings, actions }: {
   </div>
 }
 
-export function ReportUsageDonuts({
+export const ReportUsageDonuts = React.memo(function ReportUsageDonuts({
   models,
   providers,
   accounts,
@@ -199,4 +199,4 @@ export function ReportUsageDonuts({
       }}
     />
   </>
-}
+})

@@ -143,6 +143,7 @@ pub mod config;
 pub mod config_migration;
 mod compression;
 pub mod core;
+pub mod crash_report;
 pub mod db;
 pub mod errors;
 // fork 追加的管理路由（/api/checkin-ledger）：单独一个文件，
