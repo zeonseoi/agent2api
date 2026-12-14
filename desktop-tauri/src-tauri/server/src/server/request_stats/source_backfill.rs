@@ -48,6 +48,7 @@ fn merge_models(existing: &[ModelAccum], incoming: &[ModelAccum]) -> Vec<ModelAc
         if let Some(row) = merged.iter_mut().find(|row| row.model == model.model) {
             row.requests = row.requests.max(model.requests);
             row.tokens = row.tokens.max(model.tokens);
+            row.credits = row.credits.max(model.credits);
             row.cost_usd = row.cost_usd.max(model.cost_usd);
             row.unpriced_requests = row.unpriced_requests.max(model.unpriced_requests);
         } else {
@@ -167,7 +168,7 @@ fn recover_day_narrow(conn: &Connection, date_key_str: &str) -> rusqlite::Result
                           AND json_valid(client_evidence) \
                      THEN COALESCE(json_extract(client_evidence, '$.clientName'), '') \
                      ELSE '' END, \
-                COALESCE(client_ip, '') \
+                COALESCE(client_ip, ''), COALESCE(credit, 0.0) \
          FROM requests \
          WHERE ts >= ?1 AND ts < ?2 AND is_test = 0 AND status <> 0 AND stats_cleared = 0 \
          ORDER BY ts ASC, row_id ASC",
@@ -196,6 +197,7 @@ fn recover_day_narrow(conn: &Connection, date_key_str: &str) -> rusqlite::Result
         let api_key_source: String = row.get(17)?;
         let recorded_client_name: String = row.get(18)?;
         let client_ip: String = row.get(19)?;
+        let raw_credit: Option<f64> = row.get(20)?;
 
         let success = (200..300).contains(&status) && error.is_none();
         // 与 RequestEntry::normalized_for_aggregate 同口径：非成功请求清零用量与费用。
@@ -221,6 +223,8 @@ fn recover_day_narrow(conn: &Connection, date_key_str: &str) -> rusqlite::Result
             .filter(|v| v.is_finite() && *v >= 0.0)
             .unwrap_or(0.0);
         let item_unpriced = i64::from(has_billable_tokens && cost_usd_raw.is_none());
+        // 与 `origin_daily_cache` 的按行聚合同口径（失败的积分已在写入时清零）
+        let item_credit = raw_credit.filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(0.0);
         let model_key = model_stat_key(&model, &upstream_model);
 
         let slot = recovered.get_or_insert_with(|| RecoveredDay {
@@ -247,6 +251,7 @@ fn recover_day_narrow(conn: &Connection, date_key_str: &str) -> rusqlite::Result
             model: model_key.to_string(),
             requests: 1,
             tokens: total_tokens,
+            credits: item_credit,
             cost_usd: item_cost,
             unpriced_requests: item_unpriced,
         };
@@ -285,6 +290,7 @@ fn recover_day_narrow(conn: &Connection, date_key_str: &str) -> rusqlite::Result
         day.cache_hit_tokens += cache_read_tokens;
         day.cache_input_tokens += prompt_tokens;
         day.cost_usd += item_cost;
+        day.credits += item_credit;
         day.unpriced_requests += item_unpriced;
 
         push_model_accum(
@@ -292,6 +298,7 @@ fn recover_day_narrow(conn: &Connection, date_key_str: &str) -> rusqlite::Result
             model_key,
             total_tokens,
             1,
+            item_credit,
             item_cost,
             item_unpriced,
         );
@@ -301,6 +308,7 @@ fn recover_day_narrow(conn: &Connection, date_key_str: &str) -> rusqlite::Result
             1,
             i64::from(success),
             total_tokens,
+            item_credit,
             item_cost,
             item_unpriced,
         );
@@ -312,6 +320,7 @@ fn recover_day_narrow(conn: &Connection, date_key_str: &str) -> rusqlite::Result
             1,
             i64::from(success),
             total_tokens,
+            item_credit,
             item_cost,
             item_unpriced,
         );

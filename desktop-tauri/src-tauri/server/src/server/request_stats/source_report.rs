@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 
+use rusqlite::types::Value as SqlValue;
+use rusqlite::{params_from_iter, Connection};
 use serde_json::{json, Value};
 
 use super::record::{bound_client_ip_accum, bound_model_accum, DailyEntry, ModelAccum, RequestEntry};
@@ -45,6 +47,7 @@ pub(super) fn merge_client_with_models(
                 &model.model,
                 model.tokens,
                 model.requests,
+                model.credits,
                 model.cost_usd,
                 model.unpriced_requests,
             );
