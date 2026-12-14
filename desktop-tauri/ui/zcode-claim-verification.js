@@ -350,71 +350,84 @@
           || ['prefix', 'sceneId', 'region'].some(key => official[key] !== task.config[key])) throw new Error('legacy_claim_changed');
         flow.validated = true;
       }
-      if (flow.task.manual === false && typeof window.wbAliyunCaptcha?.solveSilently === 'function') {
-        // 无人值守：屏幕外静默求解（无痕优先，被退回才自动拖滑块），只产出一个
-        // 令牌，没有后续租约链 —— 自动签到不该为了多领一份而再弹一次。
+      // V2 业务回调：提交验证串；被业务退回时轮询新租约，交给 SDK 在同一实例内
+      // 弹二次挑战（小浣熊 1000201 即此类），交互与静默两条路径共用。
+      const v2Business = async param => {
+        const accepted = await submitVerifiedParam(param);
+        if (!accepted) return { captchaResult: true, bizResult: true };
+        const prevRequestId = flow.task.requestId;
+        const watchedExact = hasExactWatcher(flow.task.accountId);
+        // 无人值守没有人在看，等二次租约可以放宽；交互场景只在用户盯着时短等，
+        // 避免点完半天没反应。两者都被 `flow.deadline` 的租约超时兜住。
+        const followupEnd = performance.now()
+          + (watchedExact || flow.task.manual === false ? 15000 : 3500);
+        flow.awaitingFollowup = true;
+        try {
+          while (current(flow) && !controller.signal.aborted && performance.now() < followupEnd) {
+            await waitFollowup(250, controller.signal, flow.task.accountId, watchedExact);
+            if (watchedExact && !hasExactWatcher(flow.task.accountId)) break;
+            if (!current(flow) || controller.signal.aborted) break;
+            const pollStarted = performance.now();
+            let nextPoll = null;
+            try {
+              nextPoll = await abortable(bridge.zcodeClaimVerification({
+                action: 'poll',
+                provider: flow.task.provider,
+                accountId: flow.task.accountId,
+                clientId,
+                ready: true,
+              }), controller.signal);
+            } catch (pollErr) {
+              if (controller.signal.aborted || pollErr?.name === 'AbortError') throw pollErr;
+              continue;
+            }
+            if (!nextPoll?.task || nextPoll.task.requestId === prevRequestId) continue;
+            const currentAcc = accounts().find(a => a.id === flow.task.accountId && a.provider === flow.task.provider);
+            if (!currentAcc) break;
+            let nextCandidate = null;
+            try { nextCandidate = taskOf(nextPoll.task, currentAcc); } catch { continue; }
+            if (nextCandidate.task.planId !== flow.task.planId
+              || ['prefix', 'sceneId', 'region', 'protocol'].some(key => nextCandidate.task.config[key] !== flow.task.config[key])) {
+              continue;
+            }
+            const nextRem = Math.min(50000, nextCandidate.task.remainingMs) - (performance.now() - pollStarted);
+            if (nextRem <= 1000 || !rememberTask(nextCandidate.task)) continue;
+            flow.task = nextCandidate.task;
+            flow.binding = nextCandidate.binding;
+            flow.validated = Boolean(nextCandidate.binding);
+            flow.submitted = false;
+            flow.completion = null;
+            flow.completionStatus = '';
+            flow.deadline = performance.now() + nextRem - 750;
+            info.requestId = nextCandidate.task.requestId;
+            info.planName = nextCandidate.task.planName;
+            armLeaseTimeout(nextRem - 750);
+            return { captchaResult: false, bizResult: false, continueVerification: true };
+          }
+        } finally {
+          flow.awaitingFollowup = false;
+        }
+        return { captchaResult: true, bizResult: true };
+      };
+      const silent = flow.task.manual === false;
+      const v2 = flow.task.config.protocol === 'v2';
+      const canSolve = typeof window.wbAliyunCaptcha?.solve === 'function';
+      if (silent && v2 && canSolve && typeof window.wbCaptchaSlider?.solveShown === 'function') {
+        // 无人值守 + V2：无痕优先；业务退回二次挑战时由求解器在屏幕外拖完滑块，
+        // 令牌仍由 SDK 真实签发。不能只产出一个无痕令牌 —— 那样上游会连拒 3 轮。
+        await abortable(window.wbAliyunCaptcha.solve(flow.task.config, v2Business, controller.signal,
+          { protocol: 'v2', silent: true, onPhase: phase }), controller.signal);
+      } else if (silent && typeof window.wbAliyunCaptcha?.solveSilently === 'function') {
+        // 其余静默场景（V3、或缺少求解器）：保持原行为，只产出一个令牌。
         const token = await abortable(window.wbAliyunCaptcha.solveSilently(flow.task.config, controller.signal, {
-          protocol: flow.task.config.protocol === 'v3' ? 'v3' : 'v2',
+          protocol: v2 ? 'v2' : 'v3',
           onPhase: phase,
         }), controller.signal);
         await submitVerifiedParam(token?.param);
-      } else if (flow.task.config.protocol === 'v2' && typeof window.wbAliyunCaptcha?.solve === 'function') {
-        await abortable(window.wbAliyunCaptcha.solve(flow.task.config, async param => {
-          const accepted = await submitVerifiedParam(param);
-          if (!accepted) return { captchaResult: true, bizResult: true };
-          const prevRequestId = flow.task.requestId;
-          const watchedExact = hasExactWatcher(flow.task.accountId);
-          const followupEnd = performance.now() + (watchedExact ? 15000 : 3500);
-          flow.awaitingFollowup = true;
-          try {
-            while (current(flow) && !controller.signal.aborted && performance.now() < followupEnd) {
-              await waitFollowup(250, controller.signal, flow.task.accountId, watchedExact);
-              if (watchedExact && !hasExactWatcher(flow.task.accountId)) break;
-              if (!current(flow) || controller.signal.aborted) break;
-              const pollStarted = performance.now();
-              let nextPoll = null;
-              try {
-                nextPoll = await abortable(bridge.zcodeClaimVerification({
-                  action: 'poll',
-                  provider: flow.task.provider,
-                  accountId: flow.task.accountId,
-                  clientId,
-                  ready: true,
-                }), controller.signal);
-              } catch (pollErr) {
-                if (controller.signal.aborted || pollErr?.name === 'AbortError') throw pollErr;
-                continue;
-              }
-              if (!nextPoll?.task || nextPoll.task.requestId === prevRequestId) continue;
-              const currentAcc = accounts().find(a => a.id === flow.task.accountId && a.provider === flow.task.provider);
-              if (!currentAcc) break;
-              let nextCandidate = null;
-              try { nextCandidate = taskOf(nextPoll.task, currentAcc); } catch { continue; }
-              if (nextCandidate.task.planId !== flow.task.planId
-                || ['prefix', 'sceneId', 'region', 'protocol'].some(key => nextCandidate.task.config[key] !== flow.task.config[key])) {
-                continue;
-              }
-              const nextRem = Math.min(50000, nextCandidate.task.remainingMs) - (performance.now() - pollStarted);
-              if (nextRem <= 1000 || !rememberTask(nextCandidate.task)) continue;
-              flow.task = nextCandidate.task;
-              flow.binding = nextCandidate.binding;
-              flow.validated = Boolean(nextCandidate.binding);
-              flow.submitted = false;
-              flow.completion = null;
-              flow.completionStatus = '';
-              flow.deadline = performance.now() + nextRem - 750;
-              info.requestId = nextCandidate.task.requestId;
-              info.planName = nextCandidate.task.planName;
-              armLeaseTimeout(nextRem - 750);
-              return { captchaResult: false, bizResult: false, continueVerification: true };
-            }
-          } finally {
-            flow.awaitingFollowup = false;
-          }
-          return { captchaResult: true, bizResult: true };
-        }, controller.signal, { protocol: 'v2', onPhase: phase }), controller.signal);
+      } else if (v2 && canSolve) {
+        await abortable(window.wbAliyunCaptcha.solve(flow.task.config, v2Business, controller.signal, { protocol: 'v2', onPhase: phase }), controller.signal);
       } else {
-        const token = await abortable(window.wbAliyunCaptcha.requestToken(task.config, controller.signal, { onPhase: phase }), controller.signal);
+        const token = await abortable(window.wbAliyunCaptcha.requestToken(flow.task.config, controller.signal, { onPhase: phase }), controller.signal);
         await submitVerifiedParam(token?.param);
       }
       // accepted 只代表后端接收了验证结果，不代表套餐领取成功。

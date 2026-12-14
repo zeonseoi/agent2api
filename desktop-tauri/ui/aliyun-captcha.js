@@ -285,16 +285,14 @@
       throw new CaptchaError(t('验证码组件不可用，请重试'));
     }
     // ── 静默求解（自动签到等无人值守场景）────────────────────────
-    // 触发后先让 SDK 自己走无痕校验：通过时 `captchaVerifyCallback` 会直接 settle，
-    // 根本不会出现滑块。只有被退回、真的弹出滑块时，求解器才接手 —— 它把弹窗挪到
-    // 屏幕外，按人工轨迹拖完，令牌照旧由 SDK 签发。
+    // 触发后先让 SDK 自己走无痕校验；若业务退回二次滑块/拼图（如小浣熊
+    // 1000201），SDK 会在同一流程里 reInit 再弹一次。求解器在流程存活期间
+    // 持续盯着弹窗：每出现一个新的滑块就拖一次，直到流程结束。
     if (flow.silent) {
-      const slider = window.wbCaptchaSlider;
-      if (!slider?.solveShown) throw new CaptchaError(t('验证码组件不可用，请重试'));
-      void slider.solveShown({ signal: flow.signal }).then(solved => {
-        if (!solved && current(flow)) {
-          window.wbApp?.debug?.('[AliyunCaptcha] 静默求解未完成，等待超时收口');
-        }
+      if (!window.wbCaptchaSlider?.solveWhileAlive) throw new CaptchaError(t('验证码组件不可用，请重试'));
+      void window.wbCaptchaSlider.solveWhileAlive({
+        signal: flow.signal,
+        alive: () => current(flow),
       }).catch(() => {});
     }
   }

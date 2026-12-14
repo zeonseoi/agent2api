@@ -182,39 +182,55 @@
   }
 
   // ── 4. 部件定位（按结构找，不依赖易变的类名）─────────────────
+  // 两种形态：
+  //   puzzle —— 拼图/缺口型，靠 canvas/img 做像素匹配算位移；
+  //   slide  —— 「拖到最右」型（阿里云 V2 无痕被退回后的默认形态），
+  //             弹窗里没有 canvas/img，只有一条轨道和一个手柄，位移固定为
+  //             轨道宽 − 手柄宽。此前只认 puzzle，导致这种滑块 partsOf 返回
+  //             null、一次都没拖，验证串始终是无效的无痕令牌。
   function partsOf(popup) {
     const nodes = [...popup.querySelectorAll('canvas, img')]
       .map(node => ({ node, rect: node.getBoundingClientRect() }))
       .filter(item => item.rect.width > 40 && item.rect.height > 20);
-    if (!nodes.length) return null;
-    const background = nodes.sort((a, b) => b.rect.width - a.rect.width)[0];
-    if (!background || !pixels(background.node)) return null;
-    const piece = nodes.find(item => item !== background
-      && item.rect.width < background.rect.width * 0.5
-      && item.rect.width > 20
-      && item.rect.top < background.rect.top + background.rect.height * 0.6);
-    // 滑块把手：宽 24~80、高 24~56，落在弹窗下半部分的可点元素。
-    let handle = null;
-    let best = 0;
-    for (const node of popup.querySelectorAll('div, span, button, [role="button"]')) {
-      const rect = node.getBoundingClientRect();
-      if (rect.width < 24 || rect.width > 80 || rect.height < 24 || rect.height > 56) continue;
-      if (rect.top < background.rect.top + background.rect.height * 0.5) continue;
-      const style = window.getComputedStyle(node);
-      let score = 0;
-      if (style.cursor === 'pointer' || style.cursor === 'grab' || style.cursor === 'ew-resize') score += 3;
-      if (style.position === 'absolute') score += 2;
-      if (style.backgroundImage !== 'none' || style.backgroundColor !== 'rgba(0, 0, 0, 0)') score += 1;
-      if (node.getAttribute('role') === 'button') score += 2;
-      if (score > best) { best = score; handle = node; }
+    if (nodes.length) {
+      const background = nodes.sort((a, b) => b.rect.width - a.rect.width)[0];
+      if (!background || !pixels(background.node)) return null;
+      const piece = nodes.find(item => item !== background
+        && item.rect.width < background.rect.width * 0.5
+        && item.rect.width > 20
+        && item.rect.top < background.rect.top + background.rect.height * 0.6);
+      // 滑块把手：宽 24~80、高 24~56，落在弹窗下半部分的可点元素。
+      let handle = null;
+      let best = 0;
+      for (const node of popup.querySelectorAll('div, span, button, [role="button"]')) {
+        const rect = node.getBoundingClientRect();
+        if (rect.width < 24 || rect.width > 80 || rect.height < 24 || rect.height > 56) continue;
+        if (rect.top < background.rect.top + background.rect.height * 0.5) continue;
+        const style = window.getComputedStyle(node);
+        let score = 0;
+        if (style.cursor === 'pointer' || style.cursor === 'grab' || style.cursor === 'ew-resize') score += 3;
+        if (style.position === 'absolute') score += 2;
+        if (style.backgroundImage !== 'none' || style.backgroundColor !== 'rgba(0, 0, 0, 0)') score += 1;
+        if (node.getAttribute('role') === 'button') score += 2;
+        if (score > best) { best = score; handle = node; }
+      }
+      if (!handle) return null;
+      return {
+        kind: 'puzzle',
+        background: pixels(background.node),
+        piece: piece ? pixels(piece.node) : null,
+        pieceLeft: piece ? piece.rect.left - background.rect.left : 0,
+        handle,
+      };
     }
+    // 无拼图：「拖到最右」型滑块。按 id 后缀找手柄与轨道，避开易变的类名。
+    const handle = popup.querySelector('[id$="sliding-slider"]');
     if (!handle) return null;
-    return {
-      background: pixels(background.node),
-      piece: piece ? pixels(piece.node) : null,
-      pieceLeft: piece ? piece.rect.left - background.rect.left : 0,
-      handle,
-    };
+    const track = popup.querySelector('[id$="sliding-body"]') || handle.parentElement;
+    const hr = handle.getBoundingClientRect();
+    const tr = track ? track.getBoundingClientRect() : null;
+    if (!tr || !(tr.width > hr.width + 10)) return null;
+    return { kind: 'slide', handle, distance: tr.width - hr.width };
   }
 
   /** 把弹窗整体挪到屏幕外：仍在渲染（能截图、能算坐标），但用户看不到。 */
@@ -234,7 +250,8 @@
     while (performance.now() < deadline) {
       if (signal?.aborted) return null;
       const parts = partsOf(popup);
-      if (parts && parts.background) return parts;
+      // slide 型没有 background，只要认出 handle 即可用。
+      if (parts && (parts.kind === 'slide' || parts.background)) return parts;
       await sleep(120);
     }
     return null;
@@ -243,26 +260,77 @@
   /**
    * 求解当前已经弹出的滑块。返回 true 表示拖动动作已发完（是否通过由 SDK 判定，
    * 结果经 `captchaVerifyCallback` / `onSuccess` 回流给调用方）。
+   *
+   * `alive`：流程是否仍然存活。SDK 退回二次挑战时会再次弹窗，调用方会在每次
+   * 实例初始化时各调一次本函数；流程已结束时立刻退出，避免空等占住求解锁。
    */
+  let dragging = false;
+  // 最近一次拖动的手柄与起止横坐标：用于识别「SDK 复用同一弹窗发起新一次挑战」
+  // （手柄被重置回起点），此时要清零重试计数，否则第二关会被 maxSolves 挡住。
+  let lastDrag = null;
   async function solveShown(options = {}) {
-    const { signal, waitMs = 4000, tolerance = 4 } = options;
-    const deadline = performance.now() + waitMs;
-    let popup = null;
-    while (performance.now() < deadline) {
-      if (signal?.aborted) return false;
-      popup = document.getElementById('aliyunCaptcha-window-popup');
-      if (popup) break;
-      await sleep(100);
+    // 并发调用（首轮无痕与二次挑战可能前后脚触发）只让第一次真正拖，
+    // 其余直接返回，避免同一弹窗被拖两遍触发风控。
+    if (dragging) return false;
+    dragging = true;
+    try {
+      const { signal, alive, waitMs = 10000, tolerance = 4 } = options;
+      const deadline = performance.now() + waitMs;
+      let popup = null;
+      while (performance.now() < deadline) {
+        if (signal?.aborted || (alive && !alive())) return false;
+        popup = document.getElementById('aliyunCaptcha-window-popup');
+        if (popup) break;
+        await sleep(100);
+      }
+      if (!popup) return false;   // 无痕直接过了，压根没弹滑块
+      offscreen(popup);
+      const parts = await waitParts(popup, 5000, signal);
+      if (!parts) return false;
+      // puzzle 按像素匹配算位移；slide 直接拖到轨道右端。
+      const distance = parts.kind === 'slide'
+        ? parts.distance
+        : offsetOf(parts.background, parts.piece, parts.pieceLeft);
+      if (!(distance > tolerance) || !Number.isFinite(distance)) return false;
+      const rect = parts.handle.getBoundingClientRect();
+      const startLeft = rect.left;
+      await drag(parts.handle, distance, signal);
+      lastDrag = { popup, handle: parts.handle, startLeft, endLeft: startLeft + distance };
+      return true;
+    } finally {
+      dragging = false;
     }
-    if (!popup) return false;   // 无痕直接过了，压根没弹滑块
-    offscreen(popup);
-    const parts = await waitParts(popup, 5000, signal);
-    if (!parts) return false;
-    const distance = offsetOf(parts.background, parts.piece, parts.pieceLeft);
-    if (!(distance > tolerance) || !Number.isFinite(distance)) return false;
-    await drag(parts.handle, distance, signal);
-    return true;
   }
 
-  window.wbCaptchaSlider = { solveShown, offscreen, humanPath, offsetOf, partsOf };
+  /**
+   * 无人值守流程存活期间持续求解。
+   *
+   * 阿里云 V2 的无痕校验被业务退回（如小浣熊 1000201）时，SDK 会在同一流程里
+   * 再弹一次滑块/拼图。只拖第一次、之后不管，验证串就会一直不被业务认可。
+   * 这里盯着弹窗：每次挑战最多拖 `maxSolves` 次，两次之间留 `settleMs` 给 SDK
+   * 判定，防止同一弹窗被连拖造成风控升级；一旦检测到新手挑战（弹窗重建或手柄
+   * 被重置回起点）就清零重试计数，保证第二关也能被拖到。
+   */
+  async function solveWhileAlive(options = {}) {
+    const { signal, alive, pollMs = 200, maxSolves = 3, settleMs = 1800 } = options;
+    let count = 0;
+    let popup = null;
+    while (!signal?.aborted && (!alive || alive())) {
+      const node = document.getElementById('aliyunCaptcha-window-popup');
+      if (!node) { count = 0; popup = null; await sleep(pollMs); continue; }
+      if (node !== popup) { count = 0; popup = node; }        // 弹窗重建 = 新一轮挑战
+      if (lastDrag && lastDrag.popup === node && lastDrag.handle.isConnected) {
+        const left = lastDrag.handle.getBoundingClientRect().left;
+        const span = lastDrag.endLeft - lastDrag.startLeft;
+        // 手柄回到起点附近，说明 SDK 重置了本题，应重新允许拖动。
+        if (span > 10 && left < lastDrag.startLeft + span * 0.5) { count = 0; lastDrag = null; }
+      }
+      if (count >= maxSolves) { await sleep(pollMs); continue; }
+      const dragged = await solveShown({ signal, alive, waitMs: 6000 });
+      if (dragged) { count += 1; await sleep(settleMs); }
+      else await sleep(pollMs);
+    }
+  }
+
+  window.wbCaptchaSlider = { solveShown, solveWhileAlive, offscreen, humanPath, offsetOf, partsOf };
 })();
