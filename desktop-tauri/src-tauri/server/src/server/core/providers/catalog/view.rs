@@ -423,7 +423,8 @@ fn push_managed_model(
     let enabled = rules.default_enabled(provider, &id);
     mappings.push(json!({
         "alias": id, "target": id, "provider": provider, "enabled": enabled,
-        "reasoning": default.and_then(|mapping| mapping.reasoning.clone()),
+        "reasoning": default.and_then(|mapping| mapping.reasoning.fixed.clone()),
+        "reasoningMap": default.map(|mapping| crate::server::core::model_rules::reasoning_pairs_to_value(&mapping.reasoning.map)).unwrap_or(serde_json::Value::Array(Vec::new())),
         "ownedBy": default.and_then(|mapping| mapping.owned_by.clone()),
         "isDefault": true, "dangling": false, "carried": true,
     }));
@@ -442,7 +443,9 @@ fn push_managed_model(
             aliases.push(mapping.alias.clone());
             mappings.push(json!({
                 "alias": effective.alias, "target": id, "provider": provider,
-                "enabled": rules.binding_enabled(provider, &effective.alias, &id, manifest), "reasoning": effective.reasoning,
+                "enabled": rules.binding_enabled(provider, &effective.alias, &id, manifest),
+                "reasoning": effective.reasoning.fixed,
+                "reasoningMap": crate::server::core::model_rules::reasoning_pairs_to_value(&effective.reasoning.map),
                 "ownedBy": effective.owned_by,
                 "isDefault": false, "dangling": false, "carried": true,
             }));
@@ -655,7 +658,8 @@ pub fn manage_view(store: &AccountStore) -> Value {
         };
         mappings.push(json!({
             "alias": mapping.alias, "target": mapping.target, "provider": mapping.provider,
-            "enabled": enabled, "reasoning": mapping.reasoning,
+            "enabled": enabled, "reasoning": mapping.reasoning.fixed,
+            "reasoningMap": crate::server::core::model_rules::reasoning_pairs_to_value(&mapping.reasoning.map),
             "ownedBy": mapping.owned_by,
             "isDefault": mapping.alias == mapping.target,
             "dangling": true, "carried": carried,
@@ -759,7 +763,7 @@ mod tests {
             let wire = builtin_target(&rules, "workbuddy", &manifest, requested)
                 .expect("大小写不敏感路由都应命中 Kimi-K3");
             assert_eq!(wire.model, "Kimi-K3");
-            assert_eq!(wire.reasoning.as_deref(), Some("high"));
+            assert_eq!(wire.reasoning.fixed.as_deref(), Some("high"));
         }
 
         // 切回默认启用、别名关闭时，对外仅展示默认大小写
@@ -780,6 +784,6 @@ mod tests {
         let wire = builtin_target(&rules_default, "workbuddy", &manifest, "kimi-k3")
             .expect("默认启用时请求小写也应兼容路由");
         assert_eq!(wire.model, "Kimi-K3");
-        assert_eq!(wire.reasoning.as_deref(), Some("low"));
+        assert_eq!(wire.reasoning.fixed.as_deref(), Some("low"));
     }
 }

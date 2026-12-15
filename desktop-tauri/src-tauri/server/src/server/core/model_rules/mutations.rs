@@ -4,7 +4,7 @@ use super::bindings::{
     active_conflict, enable_exclusive, normalize_name, put_binding, set_default, set_membership,
     Catalog,
 };
-use super::{CapabilityOverride, CustomModel, ModelRules, KEY_MODEL_RULES};
+use super::{CapabilityOverride, CustomModel, ModelRules, ReasoningBinding, KEY_MODEL_RULES};
 use crate::server::config;
 use crate::server::errors::GatewayError;
 
@@ -73,7 +73,7 @@ pub fn add_mapping(
     alias: &str,
     target: &str,
     provider: Option<&str>,
-    reasoning: Option<Option<&str>>,
+    reasoning: Option<ReasoningBinding>,
     owned_by: Option<Option<&str>>,
     enabled: Option<bool>,
     create: Option<bool>,
@@ -385,6 +385,11 @@ mod tests {
         dir
     }
 
+    /// 单值固定档位的绑定（旧形态），测试里比手写结构体字面量更省事。
+    fn fixed(level: &str) -> Option<ReasoningBinding> {
+        Some(ReasoningBinding { fixed: Some(level.to_string()), map: Vec::new() })
+    }
+
     #[test]
     fn toggle_default_and_custom_mappings_with_create_false() {
         crate::test_support::isolated(
@@ -399,7 +404,7 @@ mod tests {
                 let prefixed = "wb/claude-sonnet-4.5";
 
                 add_custom(provider, model).expect("登记测试模型失败");
-                add_mapping(prefixed, model, Some(provider), Some(Some("high")), None, None, None)
+                add_mapping(prefixed, model, Some(provider), fixed("high"), None, None, None)
                     .expect("新增带前缀映射失败");
 
                 // 禁用默认无前缀映射（alias == target）：默认绑定关闭，前缀映射保持启用
@@ -419,7 +424,7 @@ mod tests {
                     .binding(provider, prefixed, model)
                     .expect("前缀映射应存在");
                 assert!(!disabled_alias.enabled);
-                assert_eq!(disabled_alias.reasoning.as_deref(), Some("high"));
+                assert_eq!(disabled_alias.reasoning.fixed.as_deref(), Some("high"));
 
                 let rules =
                     add_mapping(prefixed, model, Some(provider), None, None, Some(true), Some(false))
@@ -428,7 +433,7 @@ mod tests {
                     .binding(provider, prefixed, model)
                     .expect("前缀映射应存在");
                 assert!(enabled_alias.enabled);
-                assert_eq!(enabled_alias.reasoning.as_deref(), Some("high"));
+                assert_eq!(enabled_alias.reasoning.fixed.as_deref(), Some("high"));
 
                 // 重新启用默认无前缀映射
                 let rules =
@@ -495,7 +500,7 @@ mod tests {
                     lower,
                     native,
                     Some(provider),
-                    Some(Some("high")),
+                    fixed("high"),
                     None,
                     None,
                     Some(true),
@@ -506,7 +511,7 @@ mod tests {
                     .binding(provider, lower, native)
                     .expect("小写别名应存在");
                 assert!(alias_binding.enabled);
-                assert_eq!(alias_binding.reasoning.as_deref(), Some("high"));
+                assert_eq!(alias_binding.reasoning.fixed.as_deref(), Some("high"));
 
                 // 同拼写重复新建仍被拦截
                 let second_lower =
@@ -525,7 +530,7 @@ mod tests {
                     native,
                     native,
                     Some(provider),
-                    Some(Some("low")),
+                    fixed("low"),
                     None,
                     None,
                     Some(false),
@@ -534,13 +539,13 @@ mod tests {
                 assert_eq!(
                     rules
                         .binding(provider, native, native)
-                        .and_then(|m| m.reasoning.as_deref()),
+                        .and_then(|m| m.reasoning.fixed.as_deref()),
                     Some("low")
                 );
                 assert_eq!(
                     rules
                         .binding(provider, lower, native)
-                        .and_then(|m| m.reasoning.as_deref()),
+                        .and_then(|m| m.reasoning.fixed.as_deref()),
                     Some("high")
                 );
 
@@ -569,9 +574,73 @@ mod tests {
                 assert_eq!(
                     rules
                         .binding(provider, native, native)
-                        .and_then(|m| m.reasoning.as_deref()),
+                        .and_then(|m| m.reasoning.fixed.as_deref()),
                     Some("low")
                 );
+            },
+        );
+    }
+
+    #[test]
+    fn reasoning_map_binding_persists_and_replaces_fixed_level() {
+        crate::test_support::isolated(
+            concat!(
+                module_path!(),
+                "::reasoning_map_binding_persists_and_replaces_fixed_level"
+            ),
+            || {
+                let _dir = init_isolated_db();
+                let provider = "workbuddy";
+                let model = "claude-sonnet-4.5";
+                add_custom(provider, model).expect("登记测试模型失败");
+
+                // 先落一个固定单值，再用映射表整份替换：固定档位必须一起清空
+                add_mapping(model, model, Some(provider), fixed("high"), None, None, None)
+                    .expect("写入固定档位失败");
+                let map = vec![
+                    crate::server::core::model_rules::ReasoningPair {
+                        from: "max".to_string(),
+                        to: "extra_high".to_string(),
+                    },
+                    crate::server::core::model_rules::ReasoningPair {
+                        from: "high".to_string(),
+                        to: "high".to_string(),
+                    },
+                ];
+                let rules = add_mapping(
+                    model,
+                    model,
+                    Some(provider),
+                    Some(ReasoningBinding { fixed: None, map: map.clone() }),
+                    None,
+                    None,
+                    None,
+                )
+                .expect("写入映射表失败");
+
+                // 内存快照里是映射表形态、无固定档位
+                let binding = rules.binding(provider, model, model).expect("默认绑定应存在");
+                assert!(binding.reasoning.fixed.is_none());
+                assert_eq!(binding.reasoning.map, map);
+                // 解析行为：命中改写、未命中透传
+                assert_eq!(binding.reasoning.resolve(Some("max")).as_deref(), Some("extra_high"));
+                assert_eq!(binding.reasoning.resolve(Some("minimal")), None);
+
+                // 落盘再读回：映射表逐项保真（证明 to_value/from_raw 往返无损）
+                let reloaded = super::super::current();
+                let reloaded_binding = reloaded
+                    .binding(provider, model, model)
+                    .expect("重载后默认绑定应存在");
+                assert!(reloaded_binding.reasoning.fixed.is_none());
+                assert_eq!(reloaded_binding.reasoning.map, map);
+
+                // 反过来：再给一个固定单值，映射表必须整份清空（两形态互斥）
+                let rules =
+                    add_mapping(model, model, Some(provider), fixed("low"), None, None, None)
+                        .expect("写回固定档位失败");
+                let binding = rules.binding(provider, model, model).expect("默认绑定应存在");
+                assert_eq!(binding.reasoning.fixed.as_deref(), Some("low"));
+                assert!(binding.reasoning.map.is_empty());
             },
         );
     }

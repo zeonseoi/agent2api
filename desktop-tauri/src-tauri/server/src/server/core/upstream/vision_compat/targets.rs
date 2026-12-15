@@ -28,6 +28,25 @@ pub(super) fn supports_images(provider: &str, model: &str) -> Option<bool> {
     routing_groups::catalog_model(provider, model).and_then(|item| capability::images_for_channel(provider, &item))
 }
 
+/// 视觉目标要注入的思考档位（单值）：按本次请求的客户端档位解析映射表，
+/// 固定档位形态直接返回固定值。视觉目标只能持久化一个字符串，所以这里
+/// 在解析时就把映射表「定档」，而不是留到转发时才查。
+fn resolved_level(ctx: &ProviderContext<'_>, provider: &str, model: &str, direct: bool) -> String {
+    let client = crate::server::core::model_rules::read_client_level(ctx.body);
+    let binding = if crate::server::core::custom_providers::is_custom_provider_id(provider) {
+        if direct {
+            crate::server::core::custom_providers::direct_wire_model_for(provider, model).1
+        } else {
+            crate::server::core::custom_providers::wire_model_for(provider, model).1
+        }
+    } else if direct {
+        catalog::direct_wire_target_for_provider(model, provider).reasoning
+    } else {
+        catalog::wire_target_for_provider(model, provider, None).reasoning
+    };
+    binding.resolve(client.as_deref()).unwrap_or_default()
+}
+
 fn compatible(target: &VisionTarget, needs: &RequestNeeds) -> Option<String> {
     let item = routing_groups::catalog_model(&target.provider, &target.model)?;
     (capability::images_for_channel(&target.provider, &item) == Some(true)
@@ -72,20 +91,13 @@ fn resolve_in_route(service: &UpstreamService, ctx: &ProviderContext<'_>, mut ta
             crate::server::core::providers::custom::forward::cooldown_model(&target.provider, request_model)
         } else { catalog::wire_target_for_provider(request_model, &target.provider, None).model };
         if target.reasoning.is_empty() {
-            target.reasoning = if crate::server::core::custom_providers::is_custom_provider_id(&target.provider) {
-                crate::server::core::custom_providers::wire_model_for(&target.provider, request_model).1
-            } else { catalog::wire_target_for_provider(request_model, &target.provider, None).reasoning }.unwrap_or_default();
+            target.reasoning = resolved_level(ctx, &target.provider, request_model, false);
         }
         if !actual.eq_ignore_ascii_case(&target.model) {
             return Err(GatewayError::with_status(409, "视觉模型映射已经改变，请重新保存图片兼容配置").with_code("vision_target_changed"));
         }
     } else if target.reasoning.is_empty() {
-        target.reasoning = if crate::server::core::custom_providers::is_custom_provider_id(&target.provider) {
-            crate::server::core::custom_providers::direct_wire_model_for(&target.provider, &target.model).1
-        } else {
-            catalog::direct_wire_target_for_provider(&target.model, &target.provider).reasoning
-        }
-        .unwrap_or_default();
+        target.reasoning = resolved_level(ctx, &target.provider, &target.model, true);
     }
     let routing = routing.for_vision_target(&service.store, &target.provider, &target.model,
         ctx.key_scope, ctx.pinned_account, None, Some(needs))?;
@@ -96,16 +108,9 @@ pub(super) fn original(service: &UpstreamService, ctx: &ProviderContext<'_>, ori
     let request_model = ctx.body.get("model").and_then(Value::as_str).unwrap_or("").to_string();
     let mut target = VisionTarget { provider: original.provider.clone(), model: actual_model(ctx, original), reasoning: String::new() };
     if ctx.routing.group.is_none() {
-        target.reasoning = if crate::server::core::custom_providers::is_custom_provider_id(&target.provider) {
-            crate::server::core::custom_providers::wire_model_for(&target.provider, &request_model).1
-        } else { catalog::wire_target_for_provider(&request_model, &target.provider, original.account.as_ref()).reasoning }.unwrap_or_default();
+        target.reasoning = resolved_level(ctx, &target.provider, &request_model, false);
     } else {
-        target.reasoning = if crate::server::core::custom_providers::is_custom_provider_id(&target.provider) {
-            crate::server::core::custom_providers::direct_wire_model_for(&target.provider, &target.model).1
-        } else {
-            catalog::direct_wire_target_for_provider(&target.model, &target.provider).reasoning
-        }
-        .unwrap_or_default();
+        target.reasoning = resolved_level(ctx, &target.provider, &target.model, true);
     }
     let routing = ctx.routing.for_vision_target(&service.store, &target.provider, &target.model,
         ctx.key_scope, ctx.pinned_account, original.account.as_ref().map(routing_groups::attempt_key).as_deref(), None)?;

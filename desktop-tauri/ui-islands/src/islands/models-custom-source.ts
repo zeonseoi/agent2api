@@ -33,6 +33,7 @@ import {
   CAPABILITY_KEYS, REASONING_LEVELS_KEY, normalizeCapabilities, normalizeReasoningLevels,
   type CapabilityPatchValue,
 } from './model-capability'
+import { reasoningPairs, type ReasoningPair } from './models-reasoning'
 import { t } from '../i18n'
 
 /* ─── 对外数据类型（表格同形数据，models-page.tsx 也读这几个类型）────── */
@@ -122,6 +123,8 @@ export type ManageMapping = {
   provider: string
   enabled: boolean
   reasoning: string
+  /** 下游 → 上游 档位映射表（非空时优先于 `reasoning` 单值） */
+  reasoningMap?: ReasoningPair[]
   isDefault?: boolean
   dangling?: boolean
   carried?: boolean
@@ -152,6 +155,8 @@ export type CustomProviderModelRecord = {
   kind?: unknown
   enabled?: unknown
   reasoning?: unknown
+  /** 下游 → 上游 档位映射表（非空时优先于 reasoning 单值） */
+  reasoningMap?: unknown
   protocol?: unknown
   /** 用户手动保存的能力位覆盖（稀疏表；整表写回时原样保留） */
   capabilities?: unknown
@@ -178,7 +183,14 @@ export type CustomProviderRecord = {
   presetKey?: string
   createdAt?: unknown
   models?: CustomProviderModelRecord[]
-  mappings?: Array<{ alias?: unknown; target?: unknown; enabled?: unknown; reasoning?: unknown }>
+  mappings?: Array<{
+    alias?: unknown
+    target?: unknown
+    enabled?: unknown
+    reasoning?: unknown
+    /** 下游 → 上游 档位映射表（非空时优先于 reasoning 单值） */
+    reasoningMap?: unknown
+  }>
 }
 
 export const CUSTOM_PROTOCOL_OPTIONS = [
@@ -368,7 +380,7 @@ type ProvidersBridge = {
 }
 
 /** 提交入口的入参：三态语义与后端一致（字段不给 = 不改） */
-type BindingPatch = { enabled?: boolean; reasoning?: string; create?: boolean }
+type BindingPatch = { enabled?: boolean; reasoning?: string; reasoningMap?: ReasoningPair[]; create?: boolean }
 
 /* ─── 运行期读 window ─────────────────────────── */
 
@@ -436,10 +448,11 @@ type DraftModel = {
   id: string
   enabled: boolean
   reasoning: string
+  reasoningMap?: ReasoningPair[]
   protocol?: CustomProtocolValue
   capabilities?: Record<string, number | boolean | string[]>
 }
-type DraftMapping = { alias: string; target: string; enabled: boolean; reasoning: string }
+type DraftMapping = { alias: string; target: string; enabled: boolean; reasoning: string; reasoningMap?: ReasoningPair[] }
 
 /**
  * 记录条目的能力位 → 可提交的稀疏对象（空表给 `undefined`：整表提交里不带
@@ -468,6 +481,8 @@ function draftOf(provider: CustomProviderRecord | null): { models: DraftModel[];
         enabled: model?.enabled !== false,
         reasoning: typeof model?.reasoning === 'string' ? model.reasoning : '',
       }
+      const map = reasoningPairs(model?.reasoningMap)
+      if (map.length) draft.reasoningMap = map
       const protocol = normalizeCustomProtocol(model?.protocol)
       if (protocol) draft.protocol = protocol
       // 能力位覆盖**必须原样带回**：整表替换的语义下，草稿漏了它，用户填过的
@@ -477,12 +492,17 @@ function draftOf(provider: CustomProviderRecord | null): { models: DraftModel[];
     })
     .filter(model => model.id)
   const mappings = (Array.isArray(provider?.mappings) ? provider.mappings : [])
-    .map(mapping => ({
-      alias: String(mapping?.alias ?? '').trim(),
-      target: String(mapping?.target ?? '').trim(),
-      enabled: mapping?.enabled !== false,
-      reasoning: typeof mapping?.reasoning === 'string' ? mapping.reasoning : '',
-    }))
+    .map(mapping => {
+      const draft: DraftMapping = {
+        alias: String(mapping?.alias ?? '').trim(),
+        target: String(mapping?.target ?? '').trim(),
+        enabled: mapping?.enabled !== false,
+        reasoning: typeof mapping?.reasoning === 'string' ? mapping.reasoning : '',
+      }
+      const map = reasoningPairs(mapping?.reasoningMap)
+      if (map.length) draft.reasoningMap = map
+      return draft
+    })
     .filter(mapping => mapping.alias && mapping.target)
 
   for (const model of models) {
@@ -490,6 +510,7 @@ function draftOf(provider: CustomProviderRecord | null): { models: DraftModel[];
     if (!legacy) continue
     model.enabled = model.enabled && legacy.enabled
     model.reasoning = legacy.reasoning || model.reasoning
+    if (legacy.reasoningMap?.length) model.reasoningMap = legacy.reasoningMap
   }
   const cleaned = mappings.filter(mapping =>
     !models.some(model => exact(mapping.alias, model.id) && same(mapping.target, model.id)))
@@ -571,6 +592,7 @@ export function buildView(id: string): { models: ManageModel[]; mappings: Manage
       provider: id,
       enabled: model.enabled,
       reasoning: model.reasoning,
+      reasoningMap: model.reasoningMap,
       isDefault: true,
       dangling: false,
       carried: true,
@@ -584,6 +606,7 @@ export function buildView(id: string): { models: ManageModel[]; mappings: Manage
       provider: id,
       enabled: mapping.enabled,
       reasoning: mapping.reasoning,
+      reasoningMap: mapping.reasoningMap,
       isDefault: false,
       // 目标不在清单里 = 这条映射挂不到任何一行（表格底部的「未挂载」分组）。
       // 自定义家不该出现这种条目（移除模型会连带删映射），但手改过的数据文件或早期
@@ -640,7 +663,14 @@ async function submitNow<T>(id: string, mutate: (draft: ReturnType<typeof draftO
  * `patch` 里没给的字段保持现值（与后端「三态」协议同一取向：不带 = 不改）。
  */
 export async function setBinding(id: string, alias: string, target: string, patch: BindingPatch = {}): Promise<void> {
-  const { enabled, reasoning, create } = patch
+  const { enabled, reasoning, reasoningMap, create } = patch
+  // 单值固定档位与映射表同属一个绑定、互斥：任一字段出现即整份替换（与后端一致）。
+  const applyReasoning = (holder: { reasoning: string; reasoningMap?: ReasoningPair[] }) => {
+    if (reasoning === undefined && reasoningMap === undefined) return
+    holder.reasoning = reasoning !== undefined ? String(reasoning ?? '') : ''
+    if (reasoningMap !== undefined && reasoningMap.length) holder.reasoningMap = reasoningMap
+    else delete holder.reasoningMap
+  }
   await submit(id, draft => {
     const targetModel = draft.models.find(item => same(item.id, target))
     const canonicalTarget = targetModel ? targetModel.id : target
@@ -656,13 +686,13 @@ export async function setBinding(id: string, alias: string, target: string, patc
       if (!targetModel) throw new Error(t('该提供商的清单里没有模型「{name}」', { name: target }))
       if (enabled === true) disableOtherModelBindings(draft.models, draft.mappings, alias, canonicalTarget)
       if (enabled !== undefined) targetModel.enabled = enabled
-      if (reasoning !== undefined) targetModel.reasoning = String(reasoning ?? '')
+      applyReasoning(targetModel)
       return null
     }
     if (existing) {
       if (enabled === true) disableOtherModelBindings(draft.models, draft.mappings, alias, canonicalTarget)
       if (enabled !== undefined) existing.enabled = enabled
-      if (reasoning !== undefined) existing.reasoning = String(reasoning ?? '')
+      applyReasoning(existing)
       return null
     }
     if (enabled === false) throw new Error(t('映射「{alias} → {target}」不存在', { alias, target }))
@@ -673,7 +703,9 @@ export async function setBinding(id: string, alias: string, target: string, patc
       throw new Error(t('模型 ID「{id}」在该提供商已有启用绑定，请先关闭它再添加', { id: alias }))
     }
     disableOtherModelBindings(draft.models, draft.mappings, alias, canonicalTarget)
-    draft.mappings.push({ alias, target: canonicalTarget, enabled: enabled ?? true, reasoning: String(reasoning ?? '') })
+    const created: DraftMapping = { alias, target: canonicalTarget, enabled: enabled ?? true, reasoning: String(reasoning ?? '') }
+    applyReasoning(created)
+    draft.mappings.push(created)
     return null
   })
 }

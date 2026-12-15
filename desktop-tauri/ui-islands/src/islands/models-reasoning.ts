@@ -40,6 +40,34 @@ export type ReasoningMapping = {
   target?: unknown
   provider?: unknown
   reasoning?: unknown
+  reasoningMap?: unknown
+}
+
+/** 一条「下游档位 → 上游档位」映射 */
+export type ReasoningPair = { from: string; to: string }
+
+/**
+ * 归一化 `reasoningMap`（后端 / 目录缓存给的是宽松 JSON）。
+ *
+ * 读侧宽容：非数组、非对象、空串、重复 `from` 一律丢弃；`from` 去重保留第一条。
+ * 返回值按用户录入顺序排列，界面按这个顺序渲染行。
+ */
+export function reasoningPairs(value: unknown): ReasoningPair[] {
+  if (!Array.isArray(value)) return []
+  const seen = new Set<string>()
+  const pairs: ReasoningPair[] = []
+  for (const item of value) {
+    if (!item || typeof item !== 'object') continue
+    const record = item as { from?: unknown; to?: unknown }
+    const from = typeof record.from === 'string' ? record.from.trim() : ''
+    const to = typeof record.to === 'string' ? record.to.trim() : ''
+    if (!from || !to) continue
+    const key = from.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    pairs.push({ from, to })
+  }
+  return pairs
 }
 
 /**
@@ -87,9 +115,19 @@ function keyOf(alias: unknown, target: unknown, provider: unknown): string {
     + `\u0001${String(provider ?? '').trim().toLowerCase()}`
 }
 
+/** 一条绑定的思考等级形态：固定单值（旧）或下游→上游映射表（新）。 */
+export type ReasoningBindingView = { fixed: string; map: ReasoningPair[] }
+
+const EMPTY_BINDING: ReasoningBindingView = { fixed: '', map: [] }
+
+/** 空绑定（共享只读常量：`buildIndex` 未命中时返回它，避免每次查询新建对象）。 */
+export function emptyBinding(): ReasoningBindingView {
+  return EMPTY_BINDING
+}
+
 /**
- * 建「三元组 → 等级」索引，返回一个「查一条」的闭包（不把 Map 交出去：调用方不必知道
- * 键怎么拼，也不会有人在别处拿这份 Map 做别的事）。
+ * 建「三元组 → 思考等级绑定」索引，返回一个「查一条」的闭包（不把 Map 交出去：调用方不必
+ * 知道键怎么拼，也不会有人在别处拿这份 Map 做别的事）。
  *
  * 为什么是索引而不是每次 find：查询发生在**每个 chip** 上（一屏可能上百个），而映射表
  * 本身也上百条 —— 朴素写法是 O(chips × mappings) 次字符串比对，而搜索框每敲一个字都要
@@ -97,15 +135,18 @@ function keyOf(alias: unknown, target: unknown, provider: unknown): string {
  *
  * 调用方必须**每次渲染前重建一次**（数据换了索引就得跟着换，否则用户改完等级、列表重绘，
  * chip 上还是旧的那个字）。
+ *
+ * 固定档位与映射表同属一个绑定：两者都空时不入索引（查询得到空绑定）。
  */
 export function buildIndex(
   mappings: readonly ReasoningMapping[] | null | undefined,
-): (alias: unknown, target: unknown, provider: unknown) => string {
-  const index = new Map<string, string>()
+): (alias: unknown, target: unknown, provider: unknown) => ReasoningBindingView {
+  const index = new Map<string, ReasoningBindingView>()
   for (const mapping of Array.isArray(mappings) ? mappings : []) {
-    const level = typeof mapping?.reasoning === 'string' ? mapping.reasoning.trim() : ''
-    if (!level) continue
-    index.set(keyOf(mapping.alias, mapping.target, mapping.provider), level)
+    const fixed = typeof mapping?.reasoning === 'string' ? mapping.reasoning.trim() : ''
+    const map = reasoningPairs(mapping?.reasoningMap)
+    if (!fixed && !map.length) continue
+    index.set(keyOf(mapping.alias, mapping.target, mapping.provider), { fixed, map })
   }
-  return (alias, target, provider) => index.get(keyOf(alias, target, provider)) || ''
+  return (alias, target, provider) => index.get(keyOf(alias, target, provider)) || EMPTY_BINDING
 }

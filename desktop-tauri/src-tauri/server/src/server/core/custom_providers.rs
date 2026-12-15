@@ -88,6 +88,9 @@ use crate::server::config;
 use crate::server::core::account_store::AccountStore;
 use crate::server::core::capability;
 use crate::server::core::egress;
+use crate::server::core::model_rules::{
+    reasoning_pairs_from, reasoning_pairs_to_value, ReasoningBinding,
+};
 use crate::server::core::models::model_id;
 use crate::server::errors::GatewayError;
 use crate::server::logging;
@@ -723,6 +726,13 @@ fn model_entries_of(value: Option<&Value>) -> Vec<Value> {
                 MAX_REASONING_CHARS,
             ),
         });
+        // 档位映射表（可选）：读侧容错归一，空表不落键（与写侧同一取向）。
+        let reasoning_map = reasoning_pairs_from(object.get("reasoningMap"));
+        if !reasoning_map.is_empty() {
+            if let Some(map) = entry.as_object_mut() {
+                map.insert("reasoningMap".to_string(), reasoning_pairs_to_value(&reasoning_map));
+            }
+        }
         if let Some(protocol) = object
             .get("protocol")
             .and_then(Value::as_str)
@@ -775,7 +785,7 @@ fn mapping_entries_of(value: Option<&Value>) -> Vec<Value> {
             .is_some_and(|id| id.eq_ignore_ascii_case(&alias))
             && mapping.get("target").and_then(Value::as_str).is_some_and(|id| id.eq_ignore_ascii_case(&target)))
         { continue; }
-        entries.push(json!({
+        let mut entry = json!({
             "alias": alias,
             "target": target,
             "enabled": object.get("enabled").and_then(Value::as_bool).unwrap_or(true),
@@ -783,7 +793,14 @@ fn mapping_entries_of(value: Option<&Value>) -> Vec<Value> {
                 object.get("reasoning").and_then(Value::as_str).map(str::trim).unwrap_or(""),
                 MAX_REASONING_CHARS,
             ),
-        }));
+        });
+        let reasoning_map = reasoning_pairs_from(object.get("reasoningMap"));
+        if !reasoning_map.is_empty() {
+            if let Some(map) = entry.as_object_mut() {
+                map.insert("reasoningMap".to_string(), reasoning_pairs_to_value(&reasoning_map));
+            }
+        }
+        entries.push(entry);
     }
     entries
 }
@@ -1336,22 +1353,22 @@ pub fn carriers_of_model(name: &str) -> Vec<String> {
 /// `off`/`none`（本网关不向任何上游发「关闭思考」字段，判据
 /// `model_rules::reasoning_is_off`）。名字与等级**同源同次解析** —— 拆成两次
 /// 调用就会出现「A 条映射改了名、B 条映射的等级被注入」的串味。
-pub fn wire_model_for(provider_id: &str, requested_name: &str) -> (String, Option<String>) {
+pub fn wire_model_for(provider_id: &str, requested_name: &str) -> (String, ReasoningBinding) {
     let stripped = crate::server::core::providers::catalog::split_provider_prefixed_model(requested_name)
         .filter(|(target_provider, _)| target_provider.eq_ignore_ascii_case(provider_id))
         .map(|(_, inner)| inner);
     let requested = stripped.as_deref().unwrap_or(requested_name).trim();
     get(provider_id).and_then(|provider| bindings::resolve(&provider, requested))
-        .unwrap_or_else(|| (requested.to_string(), None))
+        .unwrap_or_else(|| (requested.to_string(), ReasoningBinding::default()))
 }
 
 /// 路由分组已选定上游目标模型时的直接解析（不经别名重定向）：
 /// 保留模型清单中的精确大小写，并继承该默认模型在模型管理中绑定的思考等级。
-pub fn direct_wire_model_for(provider_id: &str, target_model: &str) -> (String, Option<String>) {
+pub fn direct_wire_model_for(provider_id: &str, target_model: &str) -> (String, ReasoningBinding) {
     let target = target_model.trim();
     get(provider_id)
         .and_then(|provider| bindings::resolve_direct(&provider, target))
-        .unwrap_or_else(|| (target.to_string(), None))
+        .unwrap_or_else(|| (target.to_string(), ReasoningBinding::default()))
 }
 
 /// **服务端代理拉取**上游的模型清单（`POST /api/custom-providers/fetch-models`）。
@@ -1559,6 +1576,7 @@ fn validate_model_entries(raw: &[Value]) -> Result<Vec<Value>, String> {
             ));
         }
         let reasoning = validate_reasoning(object.get("reasoning"))?;
+        let reasoning_map = validate_reasoning_map(object.get("reasoningMap"))?;
         let model_protocol = match object.get("protocol") {
             None | Some(Value::Null) => None,
             Some(Value::String(text)) if text.trim().is_empty() => None,
@@ -1587,6 +1605,11 @@ fn validate_model_entries(raw: &[Value]) -> Result<Vec<Value>, String> {
             "enabled": enabled,
             "reasoning": reasoning,
         });
+        if !reasoning_map.is_empty() {
+            if let Some(map) = entry.as_object_mut() {
+                map.insert("reasoningMap".to_string(), Value::Array(reasoning_map));
+            }
+        }
         if let Some(protocol) = model_protocol {
             if let Some(map) = entry.as_object_mut() {
                 map.insert("protocol".to_string(), Value::String(protocol));
@@ -1634,6 +1657,7 @@ fn validate_mapping_entries(raw: &[Value]) -> Result<Vec<Value>, String> {
             ));
         }
         let reasoning = validate_reasoning(object.get("reasoning"))?;
+        let reasoning_map = validate_reasoning_map(object.get("reasoningMap"))?;
         let enabled = match object.get("enabled") {
             None => true,
             Some(Value::Bool(enabled)) => *enabled,
@@ -1648,12 +1672,18 @@ fn validate_mapping_entries(raw: &[Value]) -> Result<Vec<Value>, String> {
         if duplicated {
             return Err(format!("映射「{alias} → {target}」已存在，请勿重复添加"));
         }
-        entries.push(json!({
+        let mut entry = json!({
             "alias": alias,
             "target": target,
             "enabled": enabled,
             "reasoning": reasoning,
-        }));
+        });
+        if !reasoning_map.is_empty() {
+            if let Some(map) = entry.as_object_mut() {
+                map.insert("reasoningMap".to_string(), Value::Array(reasoning_map));
+            }
+        }
+        entries.push(entry);
     }
     Ok(entries)
 }
@@ -1701,6 +1731,19 @@ fn validate_reasoning(value: Option<&Value>) -> Result<String, String> {
         }
         Some(_) => Err("reasoning 必须是字符串或 null".to_string()),
     }
+}
+
+/// 档位映射表校验（`reasoningMap`）：数组形态 `[{from, to}]`，两端都必须是
+/// ≤32 字符的非空字符串，`from` 不可重复（忽略大小写）。
+///
+/// 直接复用 `model_rules` 的写侧严格校验（内置家同一条规则），归一成落盘用的
+/// JSON 数组；缺省 / 空数组返回空数组（= 没有映射表，退回单值绑定）。
+fn validate_reasoning_map(value: Option<&Value>) -> Result<Vec<Value>, String> {
+    let pairs = crate::server::core::model_rules::validate_reasoning_pairs(value)?;
+    Ok(pairs
+        .iter()
+        .map(|pair| json!({ "from": pair.from, "to": pair.to }))
+        .collect())
 }
 
 /// 生成新的 provider id：`custom-` + 12 位小写十六进制。
@@ -2092,6 +2135,50 @@ mod reasoning_compat_tests {
         }
         assert_eq!(item_of(&Map::new())["stripAssistantReasoning"], false);
         assert_eq!(item_of(json!({"stripAssistantReasoning":true}).as_object().unwrap())["stripAssistantReasoning"], true);
+    }
+
+    #[test]
+    fn mapping_entries_round_trip_reasoning_map_and_reject_duplicates() {
+        // 写侧：合法映射表被归一成 `[{from,to}]` 落盘
+        let validated = validate_mapping_entries(&[json!({
+            "alias": "gpt-4o",
+            "target": "gpt-4o-2024",
+            "reasoning": "",
+            "reasoningMap": [
+                { "from": "max", "to": "extra_high" },
+                { "from": "high", "to": "high" }
+            ]
+        })])
+        .expect("合法映射表应通过校验");
+        assert_eq!(
+            validated[0]["reasoningMap"],
+            json!([{ "from": "max", "to": "extra_high" }, { "from": "high", "to": "high" }])
+        );
+
+        // 写侧：下游档位重复 / 缺一侧都应报错
+        assert!(validate_mapping_entries(&[json!({
+            "alias": "a", "target": "b",
+            "reasoningMap": [{ "from": "max", "to": "high" }, { "from": "MAX", "to": "low" }]
+        })])
+        .is_err());
+        assert!(validate_mapping_entries(&[json!({
+            "alias": "a", "target": "b",
+            "reasoningMap": [{ "from": "max", "to": "" }]
+        })])
+        .is_err());
+
+        // 读侧：脏数据宽容归一，空表不落键
+        let entries = mapping_entries_of(Some(&json!([
+            { "alias": "a", "target": "b", "reasoningMap": [
+                { "from": "max", "to": "extra_high" }, { "from": "MAX", "to": "x" }, "junk"
+            ] },
+            { "alias": "c", "target": "d", "reasoningMap": [] }
+        ])));
+        assert_eq!(
+            entries[0]["reasoningMap"],
+            json!([{ "from": "max", "to": "extra_high" }])
+        );
+        assert!(entries[1].get("reasoningMap").is_none());
     }
 
     #[test]

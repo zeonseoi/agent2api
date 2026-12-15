@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 
-use super::{Mapping, ModelRules, RuleEntry};
+use super::{Mapping, ModelRules, ReasoningBinding, RuleEntry};
 use crate::server::core::models::model_id;
 use crate::server::core::providers::catalog;
 
@@ -235,12 +235,17 @@ fn enable_on(rules: &mut ModelRules, catalog: &Catalog, provider: &str, id: &str
     }
 }
 
+/// 写一条绑定的通用入口（启停 / 别名 / 思考等级都走这里）。
+///
+/// `reasoning` 是三态：`None` = 不动已有绑定；`Some(binding)` = **整份替换**
+/// （单值固定档位与映射表同属一个绑定，替换时必须一起给，否则会出现
+/// 「改了映射表但旧固定档位还在」这种自相矛盾的状态）。
 pub(super) fn put_binding(
     rules: &mut ModelRules,
     provider: Option<&str>,
     alias: &str,
     target: &str,
-    reasoning: Option<Option<&str>>,
+    reasoning: Option<ReasoningBinding>,
     owned_by: Option<Option<&str>>,
     enabled: Option<bool>,
 ) {
@@ -264,7 +269,8 @@ pub(super) fn put_binding(
             provider: provider.map(str::to_string),
             reasoning: inherited
                 .as_ref()
-                .and_then(|mapping| mapping.reasoning.clone()),
+                .map(|mapping| mapping.reasoning.clone())
+                .unwrap_or_default(),
             owned_by: inherited
                 .as_ref()
                 .and_then(|mapping| mapping.owned_by.clone()),
@@ -276,7 +282,7 @@ pub(super) fn put_binding(
         mapping
     };
     if let Some(reasoning) = reasoning {
-        mapping.reasoning = reasoning.and_then(super::normalize_reasoning);
+        mapping.reasoning = reasoning;
     }
     if let Some(owned_by) = owned_by {
         mapping.owned_by = owned_by.and_then(crate::server::core::models::normalize_owned_by);

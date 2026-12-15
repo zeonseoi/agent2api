@@ -25,6 +25,7 @@ use serde_json::Value;
 use crate::server::core::account_store::AccountStore;
 use crate::server::core::custom_providers;
 use crate::server::core::model_rules;
+use crate::server::core::model_rules::ReasoningBinding;
 use crate::server::core::protocol::{anthropic_outbound, gemini, responses_outbound};
 use crate::server::core::proxies::ResolvedProxy;
 use crate::server::core::providers::custom::emulation;
@@ -849,7 +850,7 @@ fn apply_rewrite(
     provider_id: &str,
     requested: &str,
     wire_model: String,
-    reasoning: Option<String>,
+    reasoning: ReasoningBinding,
     client_model: &str,
 ) -> (Value, Option<ModelRewrite>) {
     let mut outbound = body.clone();
@@ -871,32 +872,33 @@ fn apply_rewrite(
             object.insert("model".to_string(), Value::String(wire_model));
         }
     }
-    if let Some(level) = reasoning
-        .as_deref()
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-    {
-        if model_rules::reasoning_is_off(level) {
-            logging::verbose(
-                "[CustomProvider]",
-                &format!(
-                    "provider={provider_id} 映射 {requested} 绑定的思考等级为「{level}」\
-                     （关闭思考），本网关不向任何上游发「关闭思考」字段，跳过注入"
-                ),
-            );
-        } else {
-            model_rules::clear_reasoning_controls(&mut outbound);
-            if let Some(object) = outbound.as_object_mut() {
-                object.insert(
-                    "reasoning_effort".to_string(),
-                    Value::String(level.to_string()),
-                );
+    // 映射表形态要按客户端本次请求的档位查表；固定档位形态忽略它（无条件覆盖）。
+    let client_level = model_rules::read_client_level(body);
+    if let Some(level) = reasoning.resolve(client_level.as_deref()) {
+        let level = level.trim();
+        if !level.is_empty() {
+            if model_rules::reasoning_is_off(level) {
                 logging::verbose(
                     "[CustomProvider]",
                     &format!(
-                        "provider={provider_id} 映射 {requested} 覆盖思考等级 reasoning_effort={level}"
+                        "provider={provider_id} 映射 {requested} 绑定的思考等级为「{level}」\
+                         （关闭思考），本网关不向任何上游发「关闭思考」字段，跳过注入"
                     ),
                 );
+            } else {
+                model_rules::clear_reasoning_controls(&mut outbound);
+                if let Some(object) = outbound.as_object_mut() {
+                    object.insert(
+                        "reasoning_effort".to_string(),
+                        Value::String(level.to_string()),
+                    );
+                    logging::verbose(
+                        "[CustomProvider]",
+                        &format!(
+                            "provider={provider_id} 映射 {requested} 覆盖思考等级 reasoning_effort={level}"
+                        ),
+                    );
+                }
             }
         }
     }

@@ -13,7 +13,20 @@ use super::{all_provider_ids, manifest_for_provider};
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WireTarget {
     pub model: String,
-    pub reasoning: Option<String>,
+    /// 这条映射上的思考等级绑定（固定档位或「下游 → 上游」映射表）。
+    /// 具体注入哪个档位取决于**客户端这次请求带了什么**，由
+    /// [`Self::resolved_reasoning`] 在发送侧用客户端档位解析。
+    pub reasoning: model_rules::ReasoningBinding,
+}
+
+impl WireTarget {
+    /// 结合客户端本次请求的档位，算出实际要注入上游的档位（`None` = 不注入）。
+    ///
+    /// 固定档位形态忽略客户端档位（无条件覆盖，旧行为）；映射表形态只改命中项，
+    /// 未命中或客户端没带档位时返回 `None`，发送体保持原样。
+    pub fn resolved_reasoning(&self, client_level: Option<&str>) -> Option<String> {
+        self.reasoning.resolve(client_level)
+    }
 }
 
 /// 当「供应商前缀模型名」开关开启时，按第一道 `/` 拆解 `<供应商名或ID>/<模型名>`。
@@ -98,7 +111,10 @@ pub(super) fn builtin_target(
     if let Some(id) = default {
         if rules.default_enabled(provider, &id) {
             return Some(WireTarget {
-                reasoning: rules.binding(provider, &id, &id).and_then(|m| m.reasoning.clone()),
+                reasoning: rules
+                    .binding(provider, &id, &id)
+                    .map(|m| m.reasoning.clone())
+                    .unwrap_or_default(),
                 model: id,
             });
         }
@@ -280,7 +296,7 @@ pub fn wire_target_for_provider(model: &str, provider_id: &str, _account: Option
     } else {
         builtin_target(&model_rules::shared(), provider_id, &manifest_for_provider(provider_id), requested)
     };
-    resolved.unwrap_or_else(|| WireTarget { model: requested.to_string(), reasoning: None })
+    resolved.unwrap_or_else(|| WireTarget { model: requested.to_string(), reasoning: Default::default() })
 }
 
 /// 路由分组已选定上游目标模型时的直接解析（不经别名重定向）：
@@ -288,7 +304,7 @@ pub fn wire_target_for_provider(model: &str, provider_id: &str, _account: Option
 pub fn direct_wire_target_for_provider(model: &str, provider_id: &str) -> WireTarget {
     let requested = model.trim();
     if requested.is_empty() || custom_providers::is_custom_provider_id(provider_id) {
-        return WireTarget { model: requested.to_string(), reasoning: None };
+        return WireTarget { model: requested.to_string(), reasoning: Default::default() };
     }
     let rules = model_rules::shared();
     let manifest = manifest_for_provider(provider_id);
@@ -299,7 +315,8 @@ pub fn direct_wire_target_for_provider(model: &str, provider_id: &str) -> WireTa
         .unwrap_or_else(|| requested.to_string());
     let reasoning = rules
         .binding(provider_id, &id, &id)
-        .and_then(|mapping| mapping.reasoning.clone());
+        .map(|mapping| mapping.reasoning.clone())
+        .unwrap_or_default();
     WireTarget { model: id, reasoning }
 }
 

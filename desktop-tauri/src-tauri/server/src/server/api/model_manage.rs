@@ -141,22 +141,34 @@ pub async fn add_mapping(State(state): State<ServerState>, body: Bytes) -> Respo
             return errors::management_error(400, format!("未知的提供商: {kind}"));
         }
     }
-    // 思考等级的三态见函数头；超长的值在这里就拒掉（落盘前拦截，不留一条
-    // 读回来会被 `normalize_reasoning` 丢掉的脏数据）
-    let reasoning = match object.get("reasoning") {
-        None => None,
-        Some(Value::Null) => Some(None),
-        Some(Value::String(text)) => {
-            let text = text.trim();
-            if text.is_empty() {
-                Some(None)
-            } else if model_rules::normalize_reasoning(text).is_none() {
-                return errors::management_error(400, "思考等级过长（最多 32 个字符）");
-            } else {
-                Some(Some(text))
+    // 思考等级：单值 `reasoning` 与映射表 `reasoningMap` 共同构成一个绑定。
+    //
+    // 两个键各自「缺失 = 不动」，但**任一个出现就整份替换这条绑定的思考等级**：
+    // 只给 `reasoningMap` 时固定档位一并清空（否则旧固定档位会盖住映射表）；
+    // 只给 `reasoning` 时映射表一并清空。两个都没给 = 完全不动。
+    let reasoning_given = object.contains_key("reasoning") || object.contains_key("reasoningMap");
+    let reasoning = if reasoning_given {
+        let fixed = match object.get("reasoning") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(text)) => {
+                let text = text.trim();
+                if text.is_empty() {
+                    None
+                } else if model_rules::normalize_reasoning(text).is_none() {
+                    return errors::management_error(400, "思考等级过长（最多 32 个字符）");
+                } else {
+                    Some(text.to_string())
+                }
             }
-        }
-        Some(_) => return errors::management_error(400, "reasoning 必须是字符串或 null"),
+            Some(_) => return errors::management_error(400, "reasoning 必须是字符串或 null"),
+        };
+        let map = match model_rules::validate_reasoning_pairs(object.get("reasoningMap")) {
+            Ok(pairs) => pairs,
+            Err(message) => return errors::management_error(400, message),
+        };
+        Some(model_rules::ReasoningBinding { fixed, map })
+    } else {
+        None
     };
     // 映射开关的三态见函数头 / `model_rules::add_mapping`：键缺失 = 不动
     // （新建默认开）；带 bool = 显式开 / 关。非 bool 在这里就拒掉，不留一条
@@ -186,7 +198,7 @@ pub async fn add_mapping(State(state): State<ServerState>, body: Bytes) -> Respo
         Some(Value::Bool(value)) => Some(*value),
         Some(_) => return errors::management_error(400, "create 必须是布尔值"),
     };
-    if let Err(error) = model_rules::add_mapping(&alias, &target, provider_opt, reasoning, owned_by, enabled, create) {
+    if let Err(error) = model_rules::add_mapping(&alias, &target, provider_opt, reasoning.clone(), owned_by, enabled, create) {
         return errors::management_error(error.status_code, error.message);
     }
     let subject = match provider_opt {
@@ -195,8 +207,21 @@ pub async fn add_mapping(State(state): State<ServerState>, body: Bytes) -> Respo
     };
     // 日志把等级与开关一并写出来（改等级 / 切开关走的都是这条接口，
     // 不说出来日志里看不出区别）
-    let reasoning_text = match reasoning.flatten() {
-        Some(level) => format!("，思考等级 {level}"),
+    let reasoning_text = match &reasoning {
+        Some(binding) if !binding.map.is_empty() => {
+            let pairs = binding
+                .map
+                .iter()
+                .map(|pair| format!("{}→{}", pair.from, pair.to))
+                .collect::<Vec<_>>()
+                .join("、");
+            format!("，思考等级映射 {pairs}")
+        }
+        Some(binding) => binding
+            .fixed
+            .as_ref()
+            .map(|level| format!("，思考等级 {level}"))
+            .unwrap_or_default(),
         None => String::new(),
     };
     let enabled_text = match enabled {

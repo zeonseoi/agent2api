@@ -146,7 +146,9 @@ mod reasoning;
 
 pub use reasoning::{
     clear_reasoning_controls, effort_rank as reasoning_rank, is_thinking_off as reasoning_is_off,
-    normalize as normalize_reasoning, read_client_level, REASONING_LEVELS,
+    normalize as normalize_reasoning, pairs_from as reasoning_pairs_from,
+    pairs_to_value as reasoning_pairs_to_value, validate_pairs as validate_reasoning_pairs,
+    read_client_level, ReasoningBinding, ReasoningPair, REASONING_LEVELS,
 };
 
 /// 一条映射：把上游模型（`provider` × `target`）以对外名 `alias` 暴露给下游。
@@ -155,10 +157,11 @@ pub use reasoning::{
 /// 语义是「所有承载 target 的家」，读取兼容见模块头）。同一 `alias` 允许
 /// 多条（不同提供商各一条），路由时一起进入候选链主备切换。
 ///
-/// `reasoning` 是这条映射上的**思考等级绑定**（`None` = 不覆盖）。
-/// 转发侧在按家改写模型名的同一步解析它（`catalog::wire_target_for_provider`），
-/// 交给该家适配器翻译成本家上游认识的档位字段 —— 各家的规则与「故意不注入」
-/// 的几种情形见 `reasoning.rs` 的模块头。
+/// `reasoning` 是这条映射上的**思考等级绑定**（空 = 不覆盖）：可以是旧的单值
+/// （无条件覆盖客户端），也可以是「下游 → 上游」的档位映射表（只改命中项，
+/// 未命中透传）。转发侧在按家改写模型名的同一步解析它
+/// （`catalog::wire_target_for_provider`），交给该家适配器翻译成本家上游认识的
+/// 档位字段 —— 各家的规则与「故意不注入」的几种情形见 `reasoning.rs` 的模块头。
 ///
 /// `enabled` 是这条映射自己的开关（参考 OmniProxy 的模型管理）：**false = 这条
 /// 别名暂时不存在** —— 不进 `/v1/models` 广告、不参与路由候选链展开、不做发送名
@@ -169,7 +172,7 @@ pub struct Mapping {
     pub alias: String,
     pub target: String,
     pub provider: Option<String>,
-    pub reasoning: Option<String>,
+    pub reasoning: ReasoningBinding,
     pub owned_by: Option<String>,
     pub enabled: bool,
 }
@@ -274,10 +277,10 @@ impl CapabilityOverride {
 impl Mapping {
     /// 落盘的 JSON 形态。
     ///
-    /// `reasoning` 为 `None` 时**仍然写出 `null`**，与 `provider` 的写法同一
-    /// 口径（`json!` 对 `Option::None` 给 `null`）：形状稳定比省几个字节重要，
-    /// 且读取侧的容错本来就认 `null`（`as_str` 拿到 None）。反过来**不**在
-    /// `None` 时省略这个键 —— 那样配置里同一个字段时有时无，排查时更难读。
+    /// 思考等级两种形态分开写：单值写 `reasoning`（`None` 时**仍然写出 `null`**，
+    /// 与 `provider` 同一口径 —— 形状稳定比省几个字节重要），映射表写
+    /// `reasoningMap`，**空表不落键**（与 `ownedBy` / `enabled: false` 同一取向：
+    /// 缺键即「没有映射表」，历史配置因此不被无谓扰动）。
     ///
     /// `enabled` 与此**刻意相反**：只在 false 时写出 `enabled: false`，
     /// true 一律省略 —— true 是缺省语义（读取侧缺键视为 true），历史条目
@@ -287,8 +290,16 @@ impl Mapping {
             "alias": self.alias,
             "target": self.target,
             "provider": self.provider,
-            "reasoning": self.reasoning,
+            "reasoning": self.reasoning.fixed,
         });
+        if !self.reasoning.map.is_empty() {
+            if let Some(map) = object.as_object_mut() {
+                map.insert(
+                    "reasoningMap".to_string(),
+                    reasoning_pairs_to_value(&self.reasoning.map),
+                );
+            }
+        }
         if let Some(owned_by) = &self.owned_by {
             if let Some(map) = object.as_object_mut() {
                 map.insert("ownedBy".to_string(), Value::String(owned_by.clone()));
@@ -449,14 +460,18 @@ impl ModelRules {
                             .and_then(Value::as_str)
                             .map(str::trim)
                             .filter(|provider| !provider.is_empty());
-                        // 思考等级：**缺失 / 非字符串 / 空串一律 None（不覆盖）**。
-                        // 旧数据（升级前写下的映射）没有这个键，这条容错就是
-                        // 「升级不能让已有映射变样」的实现方式：读出来与写回去
-                        // 都不带 `reasoning` 的条目，行为与升级前逐字相同。
-                        let reasoning = item
-                            .get("reasoning")
-                            .and_then(Value::as_str)
-                            .and_then(normalize_reasoning);
+                        // 思考等级：单值 `reasoning` **缺失 / 非字符串 / 空串一律
+                        // 视为无固定档位**；映射表 `reasoningMap` 缺失 / 写坏时解析
+                        // 成空表。旧数据（升级前写下的映射）两个键都没有，这条容错
+                        // 就是「升级不能让已有映射变样」的实现方式：读出来与写回去
+                        // 都不带思考等级的条目，行为与升级前逐字相同。
+                        let reasoning = ReasoningBinding {
+                            fixed: item
+                                .get("reasoning")
+                                .and_then(Value::as_str)
+                                .and_then(normalize_reasoning),
+                            map: reasoning_pairs_from(item.get("reasoningMap")),
+                        };
                         // 映射开关：**缺失 / 非 bool 一律 true**。历史条目（开关
                         // 功能上线前写下的映射）没有这个键，这条容错就是
                         // 「升级不能让已有映射变样」的实现方式 —— 读出来是

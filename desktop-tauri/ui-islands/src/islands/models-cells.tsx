@@ -17,7 +17,7 @@ import {
   formatUnitPrice, isExplicitFreePrice, pricingSourceLabel, usePricingDisplay,
 } from './model-pricing'
 import {
-  bindingKeyOf, bindingsOf, enabledBindingConflicts, esc, formatTime, getSnapshot, levelOf, models,
+  bindingKeyOf, bindingLevelOf, bindingsOf, enabledBindingConflicts, esc, formatTime, getSnapshot, models,
   rowKeyOf, runRowAction, same, shared, subscribe, visibilityOf,
   writeBinding, writeRemoveMapping, type Align, type ColumnView, type Binding,
 } from './models-panel-state'
@@ -93,27 +93,38 @@ export function ModelCell({ columns, model, selection, togglePick, setTestTarget
   const showSourceCol = columns.some(col => col.key === 'source')
 
   function levelBadge(alias: string, target: string, providerId: string, busy: boolean) {
-    const level = levelOf(alias, target, providerId)
+    const binding = bindingLevelOf(alias, target, providerId)
+    const level = binding.fixed
+    const mapCount = binding.map.length
     const targetRow = models().find(item => same(item.provider, providerId) && same(item.id, target))
     const info = modelReasoning(targetRow)
-    const effective = info.bindingSupported === true ? bindingReasoningLevel(level, targetRow) : ''
+    const effective = info.bindingSupported === true && level ? bindingReasoningLevel(level, targetRow) : ''
+    const mapText = binding.map.map(pair => `${pair.from}→${pair.to}`).join('、')
     const title = info.bindingSupported === false
       ? t('当前通道未声明可用档位，映射等级不会注入；请先获取模型目录。')
       : info.fixedLevel
         ? t('上游固定为 {level}，绑定其他等级也无法调高。', { level: info.fixedLevel })
+        : mapCount
+          ? t('思考等级映射：{pairs}（点击修改）', { pairs: mapText })
+          : effective && effective.toLowerCase() !== level.toLowerCase()
+            ? t('绑定 {requested}，按当前通道将发送 {effective}。', { requested: level, effective })
+            : level ? t('思考等级 {level}（点击修改）', { level }) : t('设置思考等级（当前未绑定）')
+    const label = info.fixedLevel
+      ? `${t('固定思考档位')} ${info.fixedLevel}`
+      : mapCount
+        ? t('映射 {n} 档', { n: mapCount })
         : effective && effective.toLowerCase() !== level.toLowerCase()
-          ? t('绑定 {requested}，按当前通道将发送 {effective}。', { requested: level, effective })
-          : level ? t('思考等级 {level}（点击修改）', { level }) : t('设置思考等级（当前未绑定）')
+          ? `${level} → ${effective}`
+          : level
     return (
-      <Button variant={level ? 'secondary' : 'dashed'} size='2xs' disabled={busy}
+      <Button variant={level || mapCount ? 'secondary' : 'dashed'} size='2xs' disabled={busy}
         className='font-mono font-bold shadow-none'
         title={title}
         onClick={event => {
           event.stopPropagation()
           onOpenDrawer(model, 'mapping')
         }}>
-        {info.fixedLevel ? `${t('固定思考档位')} ${info.fixedLevel}` : effective && effective.toLowerCase() !== level.toLowerCase()
-          ? `${level} → ${effective}` : level || t('＋等级')}
+        {label || t('＋等级')}
       </Button>
     )
   }

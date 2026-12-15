@@ -24,11 +24,12 @@ import { t } from '../../i18n'
 import type { ManageModel } from '../models-custom-source'
 import type { ModelPricingSettings } from '../model-pricing'
 import { testBlockReason, type ModelTestTarget } from '../model-test-dialog'
-import { CUSTOM_LEVEL, bindingReasoningLevel, levels as reasoningLevels, modelReasoning } from '../models-reasoning'
+import { CUSTOM_LEVEL, bindingReasoningLevel, levels as reasoningLevels, modelReasoning, type ReasoningPair } from '../models-reasoning'
 import {
   accept,
   addMappingError,
   bindingKeyOf,
+  bindingLevelOf,
   bindingsOf,
   enabledBindingConflicts,
   errorMessage,
@@ -48,6 +49,119 @@ import {
   type Binding,
 } from '../models-panel-state'
 import { DrawerCapabilitiesTab, DrawerPricingTab } from './models-drawer-tabs'
+
+/**
+ * 思考等级映射表编辑器：一组「下游档位 → 上游档位」行。
+ *
+ * 两侧都用手填输入框 + `datalist` 建议（下游取客户端通用档位，上游取目标模型
+ * 自己声明的档位）；两侧都可能出现表外值（上游档位名各家不同，如
+ * `extra_high`），所以不做成只能选的 Select。
+ *
+ * 保存时把整张表一次性提交（后端 `reasoningMap` 是整份替换）：空行丢弃，
+ * 下游档位重复或两侧缺失的行先在前端拦下，避免把一条读回来会被丢弃的脏数据
+ * 送进配置。
+ */
+function ReasoningMapEditor({
+  rows,
+  busy,
+  fixedLevel,
+  onChange,
+}: {
+  rows: ReasoningPair[]
+  busy: boolean
+  /** 该绑定当前是否还挂着固定单值（提示文案据此区分，保存映射表会替换它） */
+  fixedLevel?: boolean
+  onChange: (next: ReasoningPair[]) => void
+}) {
+  const update = (index: number, patch: Partial<ReasoningPair>) => {
+    onChange(rows.map((row, at) => (at === index ? { ...row, ...patch } : row)))
+  }
+  return (
+    <div className='mt-2 flex flex-col gap-1.5'>
+      <div className='flex items-center justify-between gap-2'>
+        <span className='text-[11.5px] text-muted-foreground'>{t('下游档位 → 上游档位')}</span>
+        <Button
+          variant='ghost'
+          size='xs'
+          disabled={busy}
+          onClick={() => onChange([...rows, { from: '', to: '' }])}
+        >
+          {t('＋ 添加一行')}
+        </Button>
+      </div>
+      {rows.length === 0 ? (
+        <p className='text-[11px] text-subtle'>
+          {fixedLevel
+            ? t('当前为固定档位；添加映射行并保存会替换它。')
+            : t('未配置映射：下游档位原样透传，未带档位时跟随上游默认。')}
+        </p>
+      ) : null}
+      {rows.map((row, index) => (
+        <div key={index} className='flex items-center gap-1.5'>
+          <Input
+            className='h-7 flex-1 font-mono text-xs'
+            list='wb-reasoning-downstream-levels'
+            placeholder={t('下游（如 max）')}
+            value={row.from}
+            disabled={busy}
+            onChange={e => update(index, { from: e.currentTarget.value })}
+          />
+          <span className='shrink-0 text-muted-foreground'>→</span>
+          <Input
+            className='h-7 flex-1 font-mono text-xs'
+            list='wb-reasoning-upstream-levels'
+            placeholder={t('上游（如 extra_high）')}
+            value={row.to}
+            disabled={busy}
+            onChange={e => update(index, { to: e.currentTarget.value })}
+          />
+          <Button
+            variant='ghost'
+            size='icon-xs'
+            className='text-destructive'
+            disabled={busy}
+            title={t('删除这一行')}
+            onClick={() => onChange(rows.filter((_, at) => at !== index))}
+          >
+            ×
+          </Button>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+/** 映射表两列的建议档位。整页只渲染一份：多份 `datalist` 共用同一 id 属于非法重复，
+ *  浏览器只会认文档里的第一个。 */
+function ReasoningLevelDatalists({ levels }: { levels: string[] }) {
+  return (
+    <>
+      <datalist id='wb-reasoning-downstream-levels'>
+        {levels.map(level => <option key={level} value={level} />)}
+      </datalist>
+      <datalist id='wb-reasoning-upstream-levels'>
+        {levels.map(level => <option key={level} value={level} />)}
+      </datalist>
+    </>
+  )
+}
+
+/** 提交前把映射表归一成可落盘的形态；返回 `null` 表示通过，`string` 是错误文案。 */
+function normalizeMapForSave(rows: ReasoningPair[]): ReasoningPair[] | string {
+  const seen = new Set<string>()
+  const result: ReasoningPair[] = []
+  for (const row of rows) {
+    const from = row.from.trim()
+    const to = row.to.trim()
+    if (!from && !to) continue
+    if (!from || !to) return t('映射表的每一行都需要同时填写下游与上游档位。')
+    const key = from.toLowerCase()
+    if (seen.has(key)) return t('下游档位「{level}」重复。', { level: from })
+    seen.add(key)
+    result.push({ from, to })
+  }
+  return result
+}
 
 export type ModelDrawerTab = 'mapping' | 'caps' | 'pricing'
 export type ModelDrawerContext = {
@@ -95,6 +209,8 @@ function BindingRowCard({
   const providerId = model.provider || ''
   const reasoningInfo = modelReasoning(model)
   const savedLevel = levelOf(binding.alias, model.id, providerId)
+  const savedMap = bindingLevelOf(binding.alias, model.id, providerId).map
+  const [mapRows, setMapRows] = React.useState<ReasoningPair[]>(savedMap)
   const inPreset = !savedLevel || candidates.includes(savedLevel)
   const [selectVal, setSelectVal] = React.useState(inPreset ? (savedLevel || '__none__') : CUSTOM_LEVEL)
   const [customVal, setCustomVal] = React.useState(inPreset ? '' : savedLevel)
@@ -104,6 +220,12 @@ function BindingRowCard({
     setSelectVal(nextInPreset ? (savedLevel || '__none__') : CUSTOM_LEVEL)
     setCustomVal(nextInPreset ? '' : savedLevel)
   }, [savedLevel, binding.alias, model.id, providerId, candidates.join('\u0001')])
+
+  React.useEffect(() => {
+    setMapRows(savedMap)
+    // savedMap 每次渲染都是新数组，用序列化后的值做依赖，避免无意义的重置
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [JSON.stringify(savedMap), binding.alias, model.id, providerId])
 
   const on = binding.enabled !== false
   const conflicts = on ? [] : enabledBindingConflicts(providerId, binding.alias, model.id, true)
@@ -120,6 +242,17 @@ function BindingRowCard({
       bindingKeyOf(binding.alias, model.id, providerId),
       () => writeBinding(providerId, binding.alias, model.id, { reasoning: nextLevel }),
       t('✅ 已更新 {name} 的思考等级', { name: binding.alias }),
+    )
+  }
+
+  /** 保存映射表：整张表替换，同时清掉固定单值（两种形态互斥）。 */
+  async function saveMap(): Promise<void> {
+    const normalized = normalizeMapForSave(mapRows)
+    if (typeof normalized === 'string') { toast(normalized, 'err'); return }
+    await runRowAction(
+      bindingKeyOf(binding.alias, model.id, providerId),
+      () => writeBinding(providerId, binding.alias, model.id, { reasoning: '', reasoningMap: normalized }),
+      t('✅ 已更新 {name} 的思考等级映射', { name: binding.alias }),
     )
   }
 
@@ -141,7 +274,7 @@ function BindingRowCard({
   const displayLevel = selectVal === CUSTOM_LEVEL
     ? t('自定义等级…')
     : selectVal === '__none__'
-      ? t('不覆盖（跟随客户端）')
+      ? (savedMap.length ? t('按档位映射（{n} 档）', { n: savedMap.length }) : t('不覆盖（跟随客户端）'))
       : selectVal
 
   return (
@@ -234,6 +367,22 @@ function BindingRowCard({
           {t('绑定 {requested}，按当前通道将发送 {effective}。', { requested: savedLevel, effective: effectiveLevel })}
         </p>
       ) : null}
+
+      {reasoningInfo.bindingSupported !== false && !reasoningInfo.fixedLevel ? (
+        <>
+          <ReasoningMapEditor rows={mapRows} busy={busy} fixedLevel={Boolean(savedLevel)} onChange={setMapRows} />
+          <div className='mt-1.5 flex items-center justify-end gap-2'>
+            <Button
+              size='sm'
+              variant='outline'
+              disabled={busy || JSON.stringify(mapRows) === JSON.stringify(savedMap)}
+              onClick={() => void saveMap()}
+            >
+              {t('保存映射表')}
+            </Button>
+          </div>
+        </>
+      ) : null}
     </div>
   )
 }
@@ -249,6 +398,7 @@ function DrawerMappingTab({ model }: { model: ManageModel }) {
   const [newAlias, setNewAlias] = React.useState('')
   const [newLevel, setNewLevel] = React.useState('__none__')
   const [customLevel, setCustomLevel] = React.useState('')
+  const [newMap, setNewMap] = React.useState<ReasoningPair[]>([])
   const [saving, setSaving] = React.useState(false)
   const [error, setError] = React.useState('')
 
@@ -256,6 +406,7 @@ function DrawerMappingTab({ model }: { model: ManageModel }) {
     setNewAlias('')
     setNewLevel('__none__')
     setCustomLevel('')
+    setNewMap([])
     setError('')
   }, [model.provider, model.id])
 
@@ -272,15 +423,24 @@ function DrawerMappingTab({ model }: { model: ManageModel }) {
       setError(t('该等级无法注入，请选择上游可用档位或清除绑定。'))
       return
     }
+    const map = normalizeMapForSave(newMap)
+    if (typeof map === 'string') { setError(map); return }
     setSaving(true)
     setError('')
     try {
-      accept(await writeBinding(providerId, wanted, model.id, { reasoning: levelToSave, create: true }))
+      accept(await writeBinding(providerId, wanted, model.id, {
+        reasoning: map.length ? '' : levelToSave,
+        reasoningMap: map.length ? map : undefined,
+        create: true,
+      }))
       setNewAlias('')
       setNewLevel('__none__')
       setCustomLevel('')
+      setNewMap([])
       const label = providerLabelOf(providerId)
-      const suffix = levelToSave ? t(' · 思考等级 {level}', { level: levelToSave }) : ''
+      const suffix = map.length
+        ? t(' · 思考等级映射 {n} 条', { n: map.length })
+        : levelToSave ? t(' · 思考等级 {level}', { level: levelToSave }) : ''
       toast(t('✅ 已添加映射 {name} → {target}（{label}）{suffix}', { name: wanted, target: model.id, label, suffix }))
     } catch (err) {
       setError(t('保存失败：{message}', { message: errorMessage(err) }))
@@ -291,6 +451,7 @@ function DrawerMappingTab({ model }: { model: ManageModel }) {
 
   return (
     <>
+      <ReasoningLevelDatalists levels={candidates} />
       <section className='mm-drawer-section'>
         <div className='mm-drawer-section-head'>
           <h3>{t('当前对外绑定')}（{bindings.length}）</h3>
@@ -360,11 +521,16 @@ function DrawerMappingTab({ model }: { model: ManageModel }) {
               onChange={e => setCustomLevel(e.currentTarget.value)}
             />
           ) : null}
+          {reasoningInfo.bindingSupported !== false && !reasoningInfo.fixedLevel ? (
+            <ReasoningMapEditor rows={newMap} busy={saving} fixedLevel={Boolean(levelToSave)} onChange={setNewMap} />
+          ) : null}
           {newAlias.trim() ? (
             <div className='rounded bg-surface-inset px-2.5 py-1.5 font-mono text-[11.5px] text-subtle'>
               {t('下游请求 ')}<b className='text-primary-fg'>{newAlias.trim()}</b>{t(' → 转发 ')}{' '}
               <b className='text-primary-fg'>{model.id}</b>
-              {levelToSave ? ` · ${levelToSave}` : ''}
+              {newMap.some(row => row.from.trim() || row.to.trim())
+                ? t(' · 思考等级映射 {n} 条', { n: newMap.filter(row => row.from.trim() && row.to.trim()).length })
+                : levelToSave ? ` · ${levelToSave}` : ''}
             </div>
           ) : null}
           {duplicateError || error ? (

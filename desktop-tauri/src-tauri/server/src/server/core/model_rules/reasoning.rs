@@ -14,6 +14,16 @@
 //! 本项目明确**不引入 models.dev 那套自动匹配**（那份实现的另一半是用
 //! models.dev 的模型库精确匹配出候选等级，OmniProxy 都没匹配上时才退回这张通用表）。
 //!
+//! ── 两种绑定形态（单值 / 档位映射）───────────────────────────
+//! 旧形态是**一个字符串**（`mappings[].reasoning`）：无条件覆盖客户端档位。
+//! 新形态是**一张表**（`mappings[].reasoningMap`）：`[{from, to}]`，把下游档位
+//! 翻译成上游档位（如 `max → extra_high`），两者在同一字段上互斥，由
+//! [`ReasoningBinding::resolve`] 统一解析：
+//!   · 表非空 → 只改命中项；**未命中或客户端没带档位时不注入**（原样透传）；
+//!   · 表为空 → 退回单值覆盖，行为与升级前逐字相同。
+//! 这样「下游 max 对应上游 extra_high、下游 high 对应上游 high」这类跨家档位
+//! 差异可以被显式表达，而不必为了迁就上游把某个档位硬写死。
+//!
 //! ── 为什么挂在映射条目上（而不是另立一张表）───────────────────
 //! 映射是「对外名 → 上游模型」的一条规则，思考等级是这条规则上的**附加改写**，
 //! 两者同生共死（删掉映射，等级也就没有承载对象了）。OmniProxy 也是把
@@ -91,6 +101,129 @@
 //! 不参与覆盖判断；适配器确认支持后才提交绑定。
 
 use serde_json::Value;
+
+/// 一条「下游档位 → 上游档位」映射。
+///
+/// `from` 是下游（客户端）请求里的档位，`to` 是实际发给上游的档位。两者
+/// 都只是字符串（上游档位名各家不同，例如 `extra_high` 是 WorkBuddy 的写法），
+/// 不做通用表校验 —— 与 [`normalize`] 同一取向：存得下、显示得出，能否注入
+/// 由转发侧与各家适配器决定。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReasoningPair {
+    pub from: String,
+    pub to: String,
+}
+
+/// 一条映射上的思考等级绑定。
+///
+/// 两种形态共存于同一个字段（`mappings[].reasoning` 是旧形态、`reasoningMap`
+/// 是新形态），解析规则见 [`Self::resolve`]：
+///   · `map` 非空 —— 按下游档位查表，**未命中或下游没带档位时不注入**（客户端
+///     原值原样透传，不替它决定）；
+///   · `map` 为空 —— 用 `fixed`（旧版单值绑定，无条件覆盖客户端，行为不变）。
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct ReasoningBinding {
+    /// 固定档位（旧形态）：无论下游请求什么档位都覆盖成它。
+    pub fixed: Option<String>,
+    /// 下游 → 上游 档位映射（新形态）；非空时优先于 `fixed`。
+    pub map: Vec<ReasoningPair>,
+}
+
+impl ReasoningBinding {
+    pub fn is_empty(&self) -> bool {
+        self.fixed.is_none() && self.map.is_empty()
+    }
+
+    /// 解析本次实际要注入的上游档位（`None` = 不注入，发送体保持原样）。
+    ///
+    /// `client_level` 是**清理之前**从客户端请求体里读出的档位（见
+    /// [`read_client_level`]）。映射形态下它是查表的键；固定形态下它被忽略 ——
+    /// 固定绑定的语义就是「无条件覆盖」，旧行为逐字保留。
+    pub fn resolve(&self, client_level: Option<&str>) -> Option<String> {
+        if !self.map.is_empty() {
+            let client = client_level?.trim();
+            if client.is_empty() {
+                return None;
+            }
+            return self
+                .map
+                .iter()
+                .find(|pair| pair.from.eq_ignore_ascii_case(client))
+                .map(|pair| pair.to.clone());
+        }
+        self.fixed.clone()
+    }
+}
+
+/// 写侧严格校验 `reasoningMap`：数组形态 `[{from, to}]`，两端都必须非空且
+/// ≤32 字符，`from` 不可重复（忽略大小写）。
+///
+/// 与读侧 [`pairs_from`] 的分工：读侧宽容（旧配置、手改配置不炸），写侧严格
+/// （非法项报错，不留一条读回来会被丢弃的脏数据）。`None` / `null` / 空数组
+/// 都返回空表。
+pub fn validate_pairs(value: Option<&Value>) -> Result<Vec<ReasoningPair>, String> {
+    let items = match value {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(items)) => items.as_slice(),
+        Some(_) => return Err("reasoningMap 必须是数组".to_string()),
+    };
+    let mut pairs: Vec<ReasoningPair> = Vec::new();
+    for (position, item) in items.iter().enumerate() {
+        let Some(object) = item.as_object() else {
+            return Err(format!("reasoningMap 第 {} 项必须是对象", position + 1));
+        };
+        let read = |key: &str| -> Result<String, String> {
+            let text = object.get(key).and_then(Value::as_str).map(str::trim).unwrap_or("");
+            if text.is_empty() {
+                return Err(format!("reasoningMap 第 {} 项缺少 {key}", position + 1));
+            }
+            if text.chars().count() > REASONING_MAX_CHARS {
+                return Err(format!(
+                    "reasoningMap 第 {} 项的 {key} 过长（最多 {REASONING_MAX_CHARS} 个字符）",
+                    position + 1
+                ));
+            }
+            Ok(text.to_string())
+        };
+        let from = read("from")?;
+        let to = read("to")?;
+        if pairs.iter().any(|pair| pair.from.eq_ignore_ascii_case(&from)) {
+            return Err(format!("reasoningMap 中下游档位「{from}」重复"));
+        }
+        pairs.push(ReasoningPair { from, to });
+    }
+    Ok(pairs)
+}
+
+/// 读取 JSON 里的档位映射表（`reasoningMap`）：数组形态 `[{from, to}]`。
+///
+/// 读侧一律宽容（旧配置没有这个键、手改配置写坏了都走这里）：非数组、非对象、
+/// 空串、超长的项一律丢弃；`from` 重复（忽略大小写）时保留第一条 —— 写侧
+/// （`api::model_manage::add_mapping`）会先拦下重复并给 400，这里是兜底。
+pub fn pairs_from(value: Option<&Value>) -> Vec<ReasoningPair> {
+    let mut pairs: Vec<ReasoningPair> = Vec::new();
+    for item in value.and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]) {
+        let Some(object) = item.as_object() else { continue };
+        let from = object.get("from").and_then(Value::as_str).and_then(normalize);
+        let to = object.get("to").and_then(Value::as_str).and_then(normalize);
+        let (Some(from), Some(to)) = (from, to) else { continue };
+        if pairs.iter().any(|pair| pair.from.eq_ignore_ascii_case(&from)) {
+            continue;
+        }
+        pairs.push(ReasoningPair { from, to });
+    }
+    pairs
+}
+
+/// 档位映射表 → JSON 数组（`[{from, to}]`，保持用户录入顺序）。
+pub fn pairs_to_value(pairs: &[ReasoningPair]) -> Value {
+    Value::Array(
+        pairs
+            .iter()
+            .map(|pair| serde_json::json!({ "from": pair.from, "to": pair.to }))
+            .collect(),
+    )
+}
 
 /// 思考等级的通用候选表（**照抄 OmniProxy 的 `GENERIC_REASONING_LEVELS`**）。
 ///
@@ -241,4 +374,70 @@ pub fn read_client_level(body: &Value) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn pair(from: &str, to: &str) -> ReasoningPair {
+        ReasoningPair { from: from.to_string(), to: to.to_string() }
+    }
+
+    #[test]
+    fn fixed_binding_overrides_regardless_of_client_level() {
+        let binding = ReasoningBinding { fixed: Some("high".to_string()), map: Vec::new() };
+        assert_eq!(binding.resolve(None).as_deref(), Some("high"));
+        assert_eq!(binding.resolve(Some("max")).as_deref(), Some("high"));
+    }
+
+    #[test]
+    fn map_binding_only_rewrites_matched_levels_and_passes_through_the_rest() {
+        let binding = ReasoningBinding {
+            fixed: None,
+            map: vec![pair("max", "extra_high"), pair("high", "high")],
+        };
+        assert_eq!(binding.resolve(Some("max")).as_deref(), Some("extra_high"));
+        assert_eq!(binding.resolve(Some("HIGH")).as_deref(), Some("high"));
+        // 未命中：不注入（发送体保持客户端原值）
+        assert_eq!(binding.resolve(Some("minimal")), None);
+        // 客户端没带档位：不注入，跟随上游默认
+        assert_eq!(binding.resolve(None), None);
+    }
+
+    #[test]
+    fn map_binding_wins_over_fixed_when_both_present() {
+        let binding = ReasoningBinding {
+            fixed: Some("low".to_string()),
+            map: vec![pair("max", "extra_high")],
+        };
+        assert_eq!(binding.resolve(Some("max")).as_deref(), Some("extra_high"));
+        assert_eq!(binding.resolve(Some("medium")), None);
+    }
+
+    #[test]
+    fn pairs_from_tolerates_dirty_data_and_dedupes_from() {
+        let value = json!([
+            { "from": "max", "to": "extra_high" },
+            { "from": "MAX", "to": "high" },
+            { "from": "", "to": "high" },
+            { "from": "high" },
+            "junk"
+        ]);
+        let pairs = pairs_from(Some(&value));
+        assert_eq!(pairs, vec![pair("max", "extra_high")]);
+    }
+
+    #[test]
+    fn validate_pairs_rejects_duplicates_and_empty_sides() {
+        assert!(validate_pairs(Some(&json!([{ "from": "max", "to": "high" }]))).is_ok());
+        assert!(validate_pairs(Some(&json!([{ "from": "max", "to": "" }]))).is_err());
+        assert!(validate_pairs(Some(&json!([
+            { "from": "max", "to": "high" },
+            { "from": "Max", "to": "low" }
+        ])))
+        .is_err());
+        assert!(validate_pairs(None).unwrap().is_empty());
+    }
 }

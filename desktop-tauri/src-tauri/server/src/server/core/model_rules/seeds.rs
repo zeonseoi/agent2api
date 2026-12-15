@@ -1,4 +1,4 @@
-use super::{set_membership, Mapping, ModelRules};
+use super::{set_membership, Mapping, ModelRules, ReasoningBinding};
 
 const EXTRA_ALIASES: &[(&str, &str, &str)] = &[
     ("raccoon", "sn-deepseek-v4-1-flash", "deepseek-v4.1-flash"),
@@ -57,7 +57,7 @@ pub(super) fn seed_extra_aliases(
             alias: alias.to_string(),
             target: id.to_string(),
             provider: Some(provider.to_string()),
-            reasoning: None,
+            reasoning: ReasoningBinding::default(),
             owned_by: None,
             enabled: !occupied,
         });

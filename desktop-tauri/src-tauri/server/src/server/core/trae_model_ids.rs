@@ -465,11 +465,21 @@ fn dedupe_mappings(items: &mut Vec<Mapping>) -> usize {
     let mut seen = HashSet::new();
     let before = items.len();
     items.retain(|item| {
+        // 思考等级两种形态都要进键：只看单值会把「仅映射表不同」的两条绑定
+        // 当成重复，静默丢掉其中一条。
+        let map = item
+            .reasoning
+            .map
+            .iter()
+            .map(|pair| format!("{}>{}", pair.from.to_ascii_lowercase(), pair.to.to_ascii_lowercase()))
+            .collect::<Vec<_>>()
+            .join("|");
         seen.insert((
             item.alias.to_ascii_lowercase(),
             item.target.to_ascii_lowercase(),
             item.provider.as_deref().unwrap_or("").to_ascii_lowercase(),
-            item.reasoning.as_deref().unwrap_or("").to_ascii_lowercase(),
+            item.reasoning.fixed.as_deref().unwrap_or("").to_ascii_lowercase(),
+            map,
             item.enabled,
         ))
     });
@@ -533,4 +543,52 @@ pub(crate) fn legacy_model_alias(model: &str) -> Option<String> {
         return crate::server::core::providers::catalog::entry_id_in_manifest(&manifest, base);
     }
     crate::server::core::providers::catalog::entry_id_in_manifest(&manifest, &target)
+}
+
+#[cfg(test)]
+mod dedupe_tests {
+    use super::*;
+    use crate::server::core::model_rules::{ReasoningBinding, ReasoningPair};
+
+    fn mapping(alias: &str, map: Vec<(&str, &str)>) -> Mapping {
+        Mapping {
+            alias: alias.to_string(),
+            target: "Target".to_string(),
+            provider: Some("trae".to_string()),
+            reasoning: ReasoningBinding {
+                fixed: None,
+                map: map
+                    .into_iter()
+                    .map(|(from, to)| ReasoningPair {
+                        from: from.to_string(),
+                        to: to.to_string(),
+                    })
+                    .collect(),
+            },
+            owned_by: None,
+            enabled: true,
+        }
+    }
+
+    #[test]
+    fn mappings_differing_only_by_reasoning_map_are_not_deduped() {
+        let mut items = vec![
+            mapping("alias-a", vec![("max", "extra_high")]),
+            mapping("alias-b", vec![("max", "xhigh")]),
+        ];
+        let removed = dedupe_mappings(&mut items);
+        assert_eq!(removed, 0);
+        assert_eq!(items.len(), 2);
+    }
+
+    #[test]
+    fn identical_mappings_are_still_deduped() {
+        let mut items = vec![
+            mapping("alias-a", vec![("max", "extra_high")]),
+            mapping("alias-a", vec![("max", "extra_high")]),
+        ];
+        let removed = dedupe_mappings(&mut items);
+        assert_eq!(removed, 1);
+        assert_eq!(items.len(), 1);
+    }
 }

@@ -234,7 +234,7 @@ pub(super) async fn send_body<'a>(
         if let Some(model) = ctx.direct_model.as_deref() {
             crate::server::core::providers::catalog::WireTarget {
                 model: model.to_string(),
-                reasoning: None,
+                reasoning: Default::default(),
             }
         } else if let Some(model) = candidate {
             crate::server::core::providers::catalog::direct_wire_target_for_provider(
@@ -424,18 +424,22 @@ pub(super) async fn send_body<'a>(
         ctx.telemetry.note_upstream_reasoning(None);
         return Ok(SendBody { body, wire_model: requested, wire_reasoning: None });
     };
-    // 复用前文一次解析出的该家真名与思考等级（同源，见模块头）
+    // 复用前文一次解析出的该家真名与思考等级绑定（同源，见模块头）。
+    // 映射表形态要按**客户端这次请求的档位**查表，所以先读出客户端档位；
+    // 固定档位形态忽略它（无条件覆盖，旧行为）。
+    let client_level = crate::server::core::model_rules::read_client_level(body.as_ref());
     ctx.telemetry.note_upstream_model(&wire.model);
     rewrite_model(&mut body, &requested, &wire.model, provider_id);
     if ctx.compact_routed {
         crate::server::core::compact_routing::parameters::cap_output(&mut body, provider_id, &wire.model);
     }
+    let level = wire.resolved_reasoning(client_level.as_deref());
     let injected = apply_reasoning(
         &mut body,
         provider_id,
         &requested,
         &wire.model,
-        wire.reasoning.as_deref(),
+        level.as_deref(),
     )
     .await;
     // 未注入时读取原有客户端参数；绑定成功时以覆盖后的等级为准。

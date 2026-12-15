@@ -37,7 +37,7 @@ import * as customSource from './models-custom-source'
 import type { ManageModel } from './models-custom-source'
 import { levels as reasoningLevels } from './models-reasoning'
 import {
-  bindingsOf, errorMessage, getSnapshot, levelOf, modelRowOf, providerLabelOf, toast,
+  bindingsOf, bindingLevelOf, errorMessage, getSnapshot, modelRowOf, providerLabelOf, toast,
 } from './models-panel-state'
 import { t } from '../i18n'
 import { ModelApiKeyField } from '../../../ui-shared/model-api-key-field'
@@ -878,7 +878,9 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
   }
 
   const defaultClosed = bindingsOf(model).find(binding => binding.isDefault)?.enabled === false
-  const boundLevel = levelOf(model.id, model.id, provider)
+  const boundBinding = bindingLevelOf(model.id, model.id, provider)
+  const boundLevel = boundBinding.fixed
+  const boundMap = boundBinding.map
   const aliases = bindingsOf(model)
     .filter(binding => !binding.isDefault)
     .map(binding => binding.alias)
@@ -886,7 +888,9 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
     .filter(level => level !== 'off' && level !== 'none')
   const followLabel = defaultClosed
     ? t('跟随映射（该行未启用，本次不注入）')
-    : boundLevel ? t('跟随映射（当前 {level}）', { level: boundLevel }) : t('跟随映射（未绑定等级）')
+    : boundMap.length
+      ? t('跟随映射（按档位映射 {n} 档）', { n: boundMap.length })
+      : boundLevel ? t('跟随映射（当前 {level}）', { level: boundLevel }) : t('跟随映射（未绑定等级）')
   const targetTip = mode === 'fingerprint' && !isNonChat
     ? t('以模型本名直发至该提供商，每轮开独立新会话发随机整数探针（不携带自定义系统提示词），全部在本机比对参考指纹库。')
     : [
@@ -896,9 +900,11 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
         : '',
       defaultClosed
         ? t('该行当前未启用：测试照常按本名直发（「先测通、再决定要不要启用」正是这颗按钮的用法），但本行的思考等级绑定不参与本次，生产路由也要等绑定打开后才会放行')
-        : boundLevel
-          ? t('映射已绑定思考等级 {level}，可用时会优先覆盖本次指定的等级', { level: boundLevel })
-          : t('映射上未绑定思考等级，「跟随映射」等于这次不注入'),
+        : boundMap.length
+          ? t('映射已配置档位映射 {n} 档，可用时会按本次请求的档位改写发送值', { n: boundMap.length })
+          : boundLevel
+            ? t('映射已绑定思考等级 {level}，可用时会优先覆盖本次指定的等级', { level: boundLevel })
+            : t('映射上未绑定思考等级，「跟随映射」等于这次不注入'),
     ].filter(Boolean).join(t('；')) + t('。')
 
   const baseProtocols = bridge().wbProviders?.PROTOCOL_OPTIONS || FALLBACK_PROTOCOLS

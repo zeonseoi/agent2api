@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 
 use crate::server::core::capability;
 use crate::server::core::model_meta;
+use crate::server::core::model_rules::{reasoning_pairs_from, ReasoningBinding};
 use crate::server::core::models::model_id;
 
 use std::collections::{HashMap, HashSet};
@@ -136,7 +137,26 @@ pub(super) fn validate_change(
     Ok(())
 }
 
-pub fn resolve(provider: &Value, requested: &str) -> Option<(String, Option<String>)> {
+/// 解析一条绑定的思考等级绑定（`mappings[].reasoning` 单值 + `reasoningMap` 映射表）。
+///
+/// 单值在 `mappings[]` 上优先，回落到模型条目自己的 `reasoning`（默认绑定把
+/// 等级存在模型行上）；映射表只在 `mappings[]` 上，模型行没有。
+fn binding_reasoning(entry: &Value) -> ReasoningBinding {
+    let fixed = |entry: &Value| {
+        entry
+            .get("reasoning")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string)
+    };
+    ReasoningBinding {
+        fixed: fixed(entry),
+        map: reasoning_pairs_from(entry.get("reasoningMap")),
+    }
+}
+
+pub fn resolve(provider: &Value, requested: &str) -> Option<(String, ReasoningBinding)> {
     if !provider
         .get("enabled")
         .and_then(Value::as_bool)
@@ -184,10 +204,15 @@ pub fn resolve(provider: &Value, requested: &str) -> Option<(String, Option<Stri
                     .unwrap_or(true)
             })
         {
-            return Some((
-                native_id,
-                default.and_then(level).or_else(|| level(model)),
-            ));
+            // 默认绑定：映射行上的绑定优先，回落到模型行自己的等级。
+            let reasoning = default
+                .map(binding_reasoning)
+                .filter(|binding| !binding.is_empty())
+                .unwrap_or_else(|| ReasoningBinding {
+                    fixed: level(model),
+                    map: Vec::new(),
+                });
+            return Some((native_id, reasoning));
         }
     }
     mappings.iter().find_map(|mapping| {
@@ -209,13 +234,13 @@ pub fn resolve(provider: &Value, requested: &str) -> Option<(String, Option<Stri
         if alias == native_id {
             return None;
         }
-        Some((native_id, level(mapping)))
+        Some((native_id, binding_reasoning(mapping)))
     })
 }
 
 /// 已由路由分组选定上游目标模型时的直接解析（不经别名重定向）：
 /// 只查 `models[]` 中对应的原始模型条目，返回清单中的精确大小写与默认思考等级绑定。
-pub fn resolve_direct(provider: &Value, target_model: &str) -> Option<(String, Option<String>)> {
+pub fn resolve_direct(provider: &Value, target_model: &str) -> Option<(String, ReasoningBinding)> {
     if !provider
         .get("enabled")
         .and_then(Value::as_bool)
@@ -229,14 +254,6 @@ pub fn resolve_direct(provider: &Value, target_model: &str) -> Option<(String, O
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or(&[]);
-    let level = |entry: &Value| {
-        entry
-            .get("reasoning")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-            .map(str::to_string)
-    };
     let model = models
         .iter()
         .find(|model| model_id(model).eq_ignore_ascii_case(target_model))?;
@@ -251,7 +268,11 @@ pub fn resolve_direct(provider: &Value, target_model: &str) -> Option<(String, O
                 .and_then(Value::as_str)
                 .is_some_and(|target| target.eq_ignore_ascii_case(&native_id))
     });
-    Some((native_id, default.and_then(level).or_else(|| level(model))))
+    let reasoning = default
+        .map(binding_reasoning)
+        .filter(|binding| !binding.is_empty())
+        .unwrap_or_else(|| binding_reasoning(model));
+    Some((native_id, reasoning))
 }
 
 /// 把一条自定义提供商模型条目补齐 `models.dev` 元数据并叠加用户能力覆盖。
@@ -577,11 +598,11 @@ mod tests {
         assert!(ids.contains(&"kimi-k3".to_string()));
         assert!(!ids.contains(&"Kimi-K3".to_string()));
         assert_eq!(
-            resolve(&previous_with_alias, "kimi-k3"),
+            resolve(&previous_with_alias, "kimi-k3").map(|(model, binding)| (model, binding.fixed)),
             Some(("Kimi-K3".to_string(), Some("high".to_string())))
         );
         assert_eq!(
-            resolve(&previous_with_alias, "Kimi-K3"),
+            resolve(&previous_with_alias, "Kimi-K3").map(|(model, binding)| (model, binding.fixed)),
             Some(("Kimi-K3".to_string(), Some("high".to_string())))
         );
     }
@@ -601,7 +622,7 @@ mod tests {
         });
         // 直接解析只匹配 models[] 里的原始目标模型，不被同名别名重定向到 Other-Model，同时保留默认思考等级绑定
         assert_eq!(
-            resolve_direct(&provider, "gemini-4-neon"),
+            resolve_direct(&provider, "gemini-4-neon").map(|(model, binding)| (model, binding.fixed)),
             Some(("Gemini-4-Neon".to_string(), Some("xhigh".to_string())))
         );
         assert_eq!(resolve_direct(&provider, "unknown-model"), None);

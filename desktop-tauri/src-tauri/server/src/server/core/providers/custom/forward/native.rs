@@ -42,7 +42,7 @@ pub(super) async fn forward(
         if inherit_default_reasoning {
             custom_providers::direct_wire_model_for(provider_id, requested)
         } else {
-            (requested.to_string(), None)
+            (requested.to_string(), Default::default())
         }
     } else {
         custom_providers::wire_model_for(provider_id, requested)
@@ -51,28 +51,30 @@ pub(super) async fn forward(
     if !wire_model.is_empty() {
         outbound["model"] = wire_model.clone().into();
     }
-    if let Some(level) = reasoning
-        .as_deref()
-        .filter(|level| !level.trim().is_empty() && !model_rules::reasoning_is_off(level))
-    {
-        match protocol {
-            WireProtocol::Anthropic => {
-                anthropic_thinking::set_effort(&mut outbound, &wire_model, level)
-            }
-            WireProtocol::Responses => {
-                let mut reasoning = outbound
-                    .get("reasoning")
-                    .filter(|value| value.is_object())
-                    .cloned()
-                    .unwrap_or_else(|| serde_json::json!({}));
-                reasoning["effort"] = level.into();
-                outbound["reasoning"] = reasoning;
-            }
-            WireProtocol::Chat => {
-                outbound["reasoning_effort"] = level.into();
-            }
-            WireProtocol::Gemini => {
-                gemini::set_thinking_effort(&mut outbound, &wire_model, level);
+    // 映射表形态按客户端本次请求的档位查表；固定档位形态无条件覆盖。
+    let client_level = model_rules::read_client_level(body);
+    if let Some(level) = reasoning.resolve(client_level.as_deref()) {
+        let level = level.trim();
+        if !level.is_empty() && !model_rules::reasoning_is_off(level) {
+            match protocol {
+                WireProtocol::Anthropic => {
+                    anthropic_thinking::set_effort(&mut outbound, &wire_model, level)
+                }
+                WireProtocol::Responses => {
+                    let mut reasoning = outbound
+                        .get("reasoning")
+                        .filter(|value| value.is_object())
+                        .cloned()
+                        .unwrap_or_else(|| serde_json::json!({}));
+                    reasoning["effort"] = level.into();
+                    outbound["reasoning"] = reasoning;
+                }
+                WireProtocol::Chat => {
+                    outbound["reasoning_effort"] = level.into();
+                }
+                WireProtocol::Gemini => {
+                    gemini::set_thinking_effort(&mut outbound, &wire_model, level);
+                }
             }
         }
     }

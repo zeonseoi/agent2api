@@ -1328,10 +1328,13 @@ async fn attempt_queue(
                                 target.account.as_ref(),
                             ),
                         };
+                        let client_level =
+                            crate::server::core::model_rules::read_client_level(prepared.body.as_ref());
+                        let level = wire.resolved_reasoning(client_level.as_deref());
                         prepared.wire_model = wire.model;
                         prepared.body.to_mut()["model"] = json!(prepared.wire_model);
                         prepared.wire_reasoning = super::payload::apply_reasoning(
-                            &mut prepared.body, provider_id, &requested, &prepared.wire_model, wire.reasoning.as_deref(),
+                            &mut prepared.body, provider_id, &requested, &prepared.wire_model, level.as_deref(),
                         ).await;
                     }
                     prepared

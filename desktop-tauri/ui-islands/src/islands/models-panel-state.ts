@@ -19,7 +19,7 @@
  */
 
 import { activeModelBindings } from '../../../ui-shared/models-bindings'
-import { buildIndex as buildReasoningIndex } from './models-reasoning'
+import { buildIndex as buildReasoningIndex, type ReasoningBindingView, type ReasoningPair, emptyBinding } from './models-reasoning'
 import * as customSource from './models-custom-source'
 import { ALL_CUSTOM } from './models-custom-source'
 import type { CustomProviderRecord, ManageMapping, ManageModel, ManageView } from './models-custom-source'
@@ -80,6 +80,7 @@ export type SharedWindow = {
     getModelManage(): Promise<ManageView | null | undefined>
     addModelMapping(
       alias: string, target: string, provider: string, reasoning?: string, enabled?: boolean, create?: boolean, ownedBy?: string,
+      reasoningMap?: ReasoningPair[],
     ): Promise<ManageView | null | undefined>
     removeModelMapping(alias: string, target: string, provider: string): Promise<ManageView | null | undefined>
     addCustomModel(provider: string, id: string): Promise<ManageView | null | undefined>
@@ -500,11 +501,11 @@ export function mappings(): ManageMapping[] {
 }
 
 /**
- * 「三元组 → 思考等级」查询闭包。必须**每次渲染前重建一次**：数据换了索引就得跟着换，否则
- * 用户改完等级、列表重绘，chip 上还是旧的那个字。初值给一个恒返回空串的闭包 —— 在第一次
+ * 「三元组 → 思考等级绑定」查询闭包。必须**每次渲染前重建一次**：数据换了索引就得跟着换，
+ * 否则用户改完等级、列表重绘，chip 上还是旧的那个字。初值给一个恒返回空绑定的闭包 —— 在第一次
  * render 之前调用它（理论上不会，但弹窗是独立入口）也不会炸，只是显示成「未绑定」。
  */
-let reasoningOf = (_alias: unknown, _target: unknown, _provider: unknown): string => ''
+let reasoningOf = (_alias: unknown, _target: unknown, _provider: unknown): ReasoningBindingView => emptyBinding()
 
 function rebuildReasoningIndex(): void {
   reasoningOf = buildReasoningIndex(mappings())
@@ -808,7 +809,10 @@ export function addMappingError(provider: string, alias: string, target: string)
 
 /** 开关 / 新增 / 改一条绑定（alias == target 时即该模型的默认绑定） */
 export async function writeBinding(
-  provider: string, alias: string, target: string, change: { reasoning?: string; ownedBy?: string; enabled?: boolean; create?: boolean },
+  provider: string,
+  alias: string,
+  target: string,
+  change: { reasoning?: string; reasoningMap?: ReasoningPair[]; ownedBy?: string; enabled?: boolean; create?: boolean },
 ): Promise<unknown> {
   if (change.create) {
     const error = addMappingError(provider, alias, target)
@@ -817,7 +821,7 @@ export async function writeBinding(
   if (customSource.isCustom(provider)) return customSource.setBinding(provider, alias, target, { ...change, create: change.create ?? false })
   const api = shared().workbuddyDesktop
   if (!api) throw new Error(t('后端桥不可用'))
-  return enqueueWrite(() => api.addModelMapping(alias, target, provider, change.reasoning, change.enabled, change.create ?? false, change.ownedBy))
+  return enqueueWrite(() => api.addModelMapping(alias, target, provider, change.reasoning, change.enabled, change.create ?? false, change.ownedBy, change.reasoningMap))
 }
 
 export async function writeRemoveMapping(provider: string, alias: string, target: string): Promise<unknown> {
@@ -1149,6 +1153,11 @@ declare global {
  * 这里包一层是为了别把可变绑定当值导出 —— 视图层读到的永远是当前那一份索引。
  */
 export function levelOf(alias: unknown, target: unknown, provider: unknown): string {
+  return reasoningOf(alias, target, provider).fixed
+}
+
+/** 完整的思考等级绑定（固定档位 + 下游→上游映射表），弹窗编辑映射表时用。 */
+export function bindingLevelOf(alias: unknown, target: unknown, provider: unknown): ReasoningBindingView {
   return reasoningOf(alias, target, provider)
 }
 
