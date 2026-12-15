@@ -245,6 +245,23 @@
     set('z-index', '-1');
   }
 
+  /**
+   * SDK 除弹窗外还会建一层全屏遮罩 `#aliyunCaptcha-mask`（`aliyun-captcha.js`
+   * 的 `cleanupDom` 会一并删掉它，可见它是 SDK 的 DOM 面之一）。只挪弹窗不动
+   * 遮罩，求解期间整页仍被这层 2147483000 的半透明层挡住 —— 用户点不了任何东西，
+   * 看起来就像凭空多了一个遮罩。
+   *
+   * 遮罩不能像弹窗那样 `left:-30000px`：SDK 可能按遮罩定位弹窗。这里只让它
+   * 「看不见 + 不接收点击 + 沉到最底」，保留原位置与布局。
+   */
+  function hideMask() {
+    const mask = document.getElementById('aliyunCaptcha-mask');
+    if (!mask || !mask.style) return;
+    mask.style.setProperty('opacity', '0', 'important');
+    mask.style.setProperty('pointer-events', 'none', 'important');
+    mask.style.setProperty('z-index', '-1', 'important');
+  }
+
   async function waitParts(popup, timeoutMs, signal) {
     const deadline = performance.now() + timeoutMs;
     while (performance.now() < deadline) {
@@ -279,12 +296,15 @@
       let popup = null;
       while (performance.now() < deadline) {
         if (signal?.aborted || (alive && !alive())) return false;
+        // 遮罩可能先于弹窗挂上 DOM，这段等待期同样会挡住页面。
+        hideMask();
         popup = document.getElementById('aliyunCaptcha-window-popup');
         if (popup) break;
         await sleep(100);
       }
       if (!popup) return false;   // 无痕直接过了，压根没弹滑块
       offscreen(popup);
+      hideMask();
       const parts = await waitParts(popup, 5000, signal);
       if (!parts) return false;
       // puzzle 按像素匹配算位移；slide 直接拖到轨道右端。
@@ -316,6 +336,9 @@
     let count = 0;
     let popup = null;
     while (!signal?.aborted && (!alive || alive())) {
+      // 遮罩可能先于弹窗出现、也可能随二次挑战重建；每轮都压一次，避免任何
+      // 窗口期里它重新挡住页面（置零是幂等的，成本可忽略）。
+      hideMask();
       const node = document.getElementById('aliyunCaptcha-window-popup');
       if (!node) { count = 0; popup = null; await sleep(pollMs); continue; }
       if (node !== popup) { count = 0; popup = node; }        // 弹窗重建 = 新一轮挑战
@@ -332,5 +355,5 @@
     }
   }
 
-  window.wbCaptchaSlider = { solveShown, solveWhileAlive, offscreen, humanPath, offsetOf, partsOf };
+  window.wbCaptchaSlider = { solveShown, solveWhileAlive, offscreen, hideMask, humanPath, offsetOf, partsOf };
 })();
