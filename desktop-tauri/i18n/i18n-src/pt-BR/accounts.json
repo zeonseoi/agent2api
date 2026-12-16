@@ -1256,6 +1256,7 @@
   "调用落账缓冲": "Atraso de contabilização pós-chamada",
   "账号": "Contas",
   "账号 ID": "ID da conta",
+  "账号不可用（已停用或已删除）": "Conta indisponível (desativada ou excluída)",
   "账号不存在，请刷新后重试": "A conta não existe; atualize e tente novamente",
   "账号不存在，请刷新后重试。": "A conta não existe; atualize e tente novamente.",
   "账号主额度": "Cota principal da conta",

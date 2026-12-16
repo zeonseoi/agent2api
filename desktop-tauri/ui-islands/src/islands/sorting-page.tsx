@@ -172,6 +172,13 @@ function SortingPage() {
     return accounts.filter(account => ids.has(account.id))
   }, [accounts])
 
+  /** 组里引用了、但当前账号列表里没有的 id（已被删除，或提供商停用后隐藏）。
+   *  不展示的话用户既看不到也移不掉，只能一直卡在保存校验里。 */
+  const missingOf = React.useCallback((group: AccountGroupRecord): string[] => {
+    const known = new Set(accounts.map(account => account.id))
+    return group.accounts.filter(id => !known.has(id))
+  }, [accounts])
+
   const providersOf = React.useCallback((group: AccountGroupRecord): string => {
     const unique = [...new Set(group.accounts.map(id => providerOfId.get(id)).filter((value): value is string => Boolean(value)))]
     return unique.length > 3 ? `${unique.slice(0, 3).join(' · ')}…` : unique.join(' · ')
@@ -320,6 +327,7 @@ function SortingPage() {
 
   const groupSection = (group: AccountGroupRecord) => {
     const members = membersOf(group).filter(account => visibleIds.has(account.id))
+    const missing = query.trim() ? [] : missingOf(group)
     const count = query.trim() ? members.length : group.accounts.length
     return <React.Fragment key={group.id}>
       <tr className='sorting-group-row'>
@@ -334,8 +342,19 @@ function SortingPage() {
           </div>
         </td>
       </tr>
-      {members.length ? members.map(account => accountRow(account, group.id))
-        : <tr><td colSpan={3} className='sorting-empty-cell'>{t('组内还没有账号。')}</td></tr>}
+      {members.length ? members.map(account => accountRow(account, group.id)) : null}
+      {missing.map(id => <tr key={id} className='sorting-account-row sorting-missing-row'>
+        <td className='sorting-account-cell'>
+          <span className='sorting-account-name' title={id}>{id}</span>
+        </td>
+        <td className='sorting-provider-cell'>{t('账号不可用（已停用或已删除）')}</td>
+        <td className='sorting-row-actions'>
+          <Button variant='ghost' size='sm' disabled={busy}
+            onClick={() => moveAccount(id, null)}>{t('移出组')}</Button>
+        </td>
+      </tr>)}
+      {!members.length && !missing.length
+        ? <tr><td colSpan={3} className='sorting-empty-cell'>{t('组内还没有账号。')}</td></tr> : null}
     </React.Fragment>
   }
 

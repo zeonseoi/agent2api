@@ -78,13 +78,19 @@ pub fn save_groups(state: &ServerState, body: &Bytes) -> Response {
     }) {
         return errors::management_error(400, format!("组标识「{clash}」与提供商同名，请换一个"));
     }
-    // 账号必须真实存在：组里写一个不存在的 id 只会在选路时静默失效。
-    let known: std::collections::HashSet<String> = routing::accounts_of(&state.store().list_visible_accounts())
+    // 账号必须真实存在，但**以库里的全部账号为准**（`list_accounts`，含被停用
+    // 提供商下的账号 —— 它们只是界面暂不展示，仍可能恢复）。已被删除的残留
+    // id 直接摘掉再落盘，而不是让整次保存失败：前端看不到这些残留 id，报错会让
+    // 用户永远改不了任何组（删号后组里留下「幽灵成员」卡死保存）。
+    let known: std::collections::HashSet<String> = routing::accounts_of(&state.store().list_accounts())
         .into_iter().filter_map(|account| routing::account_id(&account).map(str::to_string)).collect();
-    if let Some(missing) = groups.values().flat_map(|group| group.accounts.iter())
-        .find(|id| !known.contains(*id))
-    {
-        return errors::management_error(400, format!("账号「{missing}」不存在，请刷新账号页后重试"));
+    let mut groups = groups;
+    let pruned = config::account_groups::prune_missing(&mut groups, &known);
+    if !pruned.is_empty() {
+        crate::server::logging::log(
+            "[AccountGroups]",
+            &format!("保存统一排序组时忽略已不存在的账号：{}", pruned.join("、")),
+        );
     }
     if let Err(error) = config::account_groups::save(groups) {
         return errors::management_error(500, error);

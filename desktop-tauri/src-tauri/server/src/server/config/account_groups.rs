@@ -124,3 +124,85 @@ pub fn save(groups: AccountGroups) -> Result<(), String> {
     if !saved { return Err("统一排序组落盘失败，本次修改仅在当前进程生效".to_string()); }
     Ok(())
 }
+
+/// 从组配置里摘掉不在 `known` 中的账号 id（已被删除等），返回被摘掉的 id（去重、按出现顺序）。
+/// 只改传入的副本，不写盘 —— 由调用方决定何时落盘。
+pub(crate) fn prune_missing(groups: &mut AccountGroups, known: &HashSet<String>) -> Vec<String> {
+    let mut removed: Vec<String> = Vec::new();
+    for group in groups.values_mut() {
+        group.accounts.retain(|id| {
+            let keep = known.contains(id);
+            if !keep && !removed.contains(id) { removed.push(id.clone()); }
+            keep
+        });
+    }
+    removed
+}
+
+/// 账号删除后把这些 id 从所有统一排序组里摘掉并落盘。
+/// 组里没有引用它们时不写盘，也不惊动配置更新。
+pub fn remove_accounts(ids: &[String]) {
+    if ids.is_empty() { return; }
+    let current = groups();
+    if current.is_empty() { return; }
+    let mut next = (*current).clone();
+    let deleted: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    let mut changed = false;
+    for group in next.values_mut() {
+        let before = group.accounts.len();
+        group.accounts.retain(|id| !deleted.contains(id.as_str()));
+        changed |= group.accounts.len() != before;
+    }
+    if !changed { return; }
+    let items: Vec<Value> = next.values()
+        .map(|group| serde_json::to_value(group).unwrap_or(Value::Null))
+        .collect();
+    let saved = super::update(|config: &mut RuntimeConfig| {
+        config.raw.insert(KEY_ACCOUNT_GROUPS.to_string(), Value::Array(items));
+        config.account_groups = Arc::new(next);
+    });
+    if !saved {
+        crate::server::logging::log("[AccountGroups]", "统一排序组账号清理未能落盘，本次修改仅在当前进程生效");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prune_missing_drops_only_unknown_accounts() {
+        let mut groups: AccountGroups = [
+            ("g1".to_string(), AccountGroup {
+                id: "g1".into(), name: "A".into(), accounts: vec!["a1".into(), "gone".into()],
+            }),
+            ("g2".to_string(), AccountGroup {
+                id: "g2".into(), name: "B".into(), accounts: vec!["b1".into()],
+            }),
+        ].into_iter().collect();
+        let known: HashSet<String> = ["a1", "b1"].iter().map(|id| id.to_string()).collect();
+        let removed = prune_missing(&mut groups, &known);
+        assert_eq!(removed, vec!["gone".to_string()]);
+        assert_eq!(groups["g1"].accounts, vec!["a1".to_string()]);
+        assert_eq!(groups["g2"].accounts, vec!["b1".to_string()]);
+    }
+
+    #[test]
+    fn remove_accounts_drops_deleted_ids_from_groups() {
+        crate::test_support::isolated(
+            concat!(module_path!(), "::remove_accounts_drops_deleted_ids_from_groups"),
+            || {
+                super::super::init(None);
+                let initial: AccountGroups = [
+                    ("g1".to_string(), AccountGroup {
+                        id: "g1".into(), name: "A".into(), accounts: vec!["a1".into(), "a2".into()],
+                    }),
+                ].into_iter().collect();
+                let _ = save(initial);
+                remove_accounts(&["a1".to_string()]);
+                let after = groups();
+                assert_eq!(after["g1"].accounts, vec!["a2".to_string()]);
+            },
+        );
+    }
+}

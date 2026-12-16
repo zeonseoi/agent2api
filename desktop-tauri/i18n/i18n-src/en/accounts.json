@@ -1256,6 +1256,7 @@
   "调用落账缓冲": "Post-call settle delay",
   "账号": "Accounts",
   "账号 ID": "Account ID",
+  "账号不可用（已停用或已删除）": "Account unavailable (disabled or deleted)",
   "账号不存在，请刷新后重试": "Account not found; refresh and try again",
   "账号不存在，请刷新后重试。": "Account not found; refresh and try again.",
   "账号主额度": "Account primary quota",

@@ -737,6 +737,7 @@ impl AccountStore {
 
     pub(crate) fn cleanup_deleted_accounts(&self, ids: &[String]) {
         crate::server::core::plugin_host::wasm::tasks::prune_accounts(ids);
+        crate::server::config::account_groups::remove_accounts(ids);
     }
 }
 

@@ -201,6 +201,16 @@
   font-size: 11.5px;
 }
 
+/* 组内引用了但账号已不存在 / 提供商停用后隐藏的行：只读展示 id，可移出 */
+.sorting-missing-row td {
+  color: var(--text-3);
+}
+
+.sorting-missing-row .sorting-account-name {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+}
+
 .sorting-empty-cell {
   padding: 14px 16px;
   color: var(--text-3);
