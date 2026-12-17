@@ -14,10 +14,10 @@ import {
   type CapabilityKey,
 } from './model-capability'
 import {
-  formatUnitPrice, isExplicitFreePrice, pricingSourceLabel, usePricingDisplay,
+  formatUnitPrice, isExplicitFreePrice, pricingSourceLabel, type PricingDisplay, usePricingDisplay,
 } from './model-pricing'
 import {
-  bindingKeyOf, bindingLevelOf, bindingsOf, enabledBindingConflicts, esc, formatTime, getSnapshot, models,
+  bindingKeyOf, bindingLevelOf, bindingsOf, enabledBindingConflicts, esc, formatTime, getSnapshot, modelLookup,
   rowKeyOf, runRowAction, same, shared, subscribe, visibilityOf,
   writeBinding, writeRemoveMapping, type Align, type ColumnView, type Binding,
 } from './models-panel-state'
@@ -76,18 +76,21 @@ function SlidersIcon() {
   )
 }
 
-export function ModelCell({ columns, model, selection, togglePick, setTestTarget, onOpenDrawer }: {
+export const ModelCell = React.memo(function ModelCell({ columns, model, selection, togglePick, setTestTarget, onOpenDrawer, pricingDisplay: pricingProp, pending: pendingProp }: {
   columns: ColumnView[]
   model: ManageModel
   selection: ReadonlySet<string>
   togglePick: (key: string, next: boolean) => void
   setTestTarget: (target: ModelTestTarget) => void
   onOpenDrawer: (model: ManageModel, tab: ModelDrawerTab) => void
+  pricingDisplay?: PricingDisplay
+  pending?: ReadonlySet<string>
 }) {
-  const pricingDisplay = usePricingDisplay()
-  const state = React.useSyncExternalStore(subscribe, getSnapshot)
+  const fallbackPricing = usePricingDisplay()
+  const pricingDisplay = pricingProp ?? fallbackPricing
+  const pending = pendingProp ?? getSnapshot().pending
+  const busyRow = pending.has(rowKeyOf(model))
   const lastFingerprint = useLastFingerprint(model.provider || '', model.id)
-  const busyRow = state.pending.has(rowKeyOf(model))
   const showRateCol = columns.some(col => col.key === 'rate')
   const showVisibilityCol = columns.some(col => col.key === 'visibility')
   const showSourceCol = columns.some(col => col.key === 'source')
@@ -96,7 +99,7 @@ export function ModelCell({ columns, model, selection, togglePick, setTestTarget
     const binding = bindingLevelOf(alias, target, providerId)
     const level = binding.fixed
     const mapCount = binding.map.length
-    const targetRow = models().find(item => same(item.provider, providerId) && same(item.id, target))
+    const targetRow = modelLookup(providerId, target)
     const info = modelReasoning(targetRow)
     const effective = info.bindingSupported === true && level ? bindingReasoningLevel(level, targetRow) : ''
     const mapText = binding.map.map(pair => `${pair.from}→${pair.to}`).join('、')
@@ -154,7 +157,7 @@ export function ModelCell({ columns, model, selection, togglePick, setTestTarget
       const alias = binding.alias
       const on = binding.enabled !== false
       const conflicts = on ? [] : enabledBindingConflicts(providerId, alias, row.id, true)
-      const busy = state.pending.has(bindingKeyOf(alias, row.id, providerId))
+      const busy = pending.has(bindingKeyOf(alias, row.id, providerId))
       return (
         <span className={cn('alias', !on && 'map-off')} key={`${alias}\u0001${binding.isDefault ? 'd' : 'm'}`}>
           <Switch size='sm' checked={on} disabled={busy}
@@ -544,4 +547,4 @@ export function ModelCell({ columns, model, selection, togglePick, setTestTarget
   }
 
   return <>{columns.map(column => <React.Fragment key={column.key}>{cellFor(column, model)}</React.Fragment>)}</>
-}
+})
