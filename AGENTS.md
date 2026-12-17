@@ -34,8 +34,13 @@
 每次向 `beta` 提交并推送代码前，必须执行以下轻量检查，防止测试编译失败、旧测试回归或前端产物失配流入 CI：
 
 1. **后端改动必过测试编译与相关单测**：
-   - 只要改动了 `desktop-tauri/src-tauri/server/` 下的代码，提交前必须先运行测试编译检查（`cargo test --manifest-path desktop-tauri/src-tauri/Cargo.toml -p agent2api-server --no-run`），确保所有测试代码无字段缺失或签名不匹配；
-   - 运行本次改动涉及模块的单元测试；若修改了公共结构体、数据库表结构、SQL 列顺序或接口字段，必须同步更新并验证对应的旧测试。
+   - 只要改动了 `desktop-tauri/src-tauri/server/` 下的代码，提交前必须运行测试编译检查与相关单测：
+     - 合并官方版本 / 大改后推荐直接跑 `node scripts/verify.mjs`（Rust 链路与前端链路并行；Rust 侧走 `scripts/cargo-test.mjs`，默认 `--lib`，只编译 lib 与 lib(test)，避免额外编译 `bin(test)` 与 doctest，并自带隔离临时目录）；
+     - 仅需验证后端时可跑 `node scripts/cargo-test.mjs`（等价于 `cargo test -p agent2api-server --lib`，可追加模块过滤如 `server::config::account_groups`）；只做编译检查用 `node scripts/cargo-test.mjs --no-run` 或 `cargo check --manifest-path desktop-tauri/src-tauri/Cargo.toml --all-targets`；
+     - 后端编译/测试统一设 `CARGO_INCREMENTAL=0`（CI 同样如此）：合并后增量缓存基本全失效，关闭可避免向 HDD 写入数十 GB 的 `target/debug/incremental`；
+     - 若修改了公共结构体、数据库表结构、SQL 列顺序或接口字段，必须同步更新并验证对应的旧测试。
+   - **验证阶段不要跑 release 打包**：日常验证用 `cargo check --all-targets` / `node scripts/cargo-test.mjs`；需要临时启动调试实例用 `tauri dev` 或 `tauri build --debug`（debug 包带 `[Dev]` 标题、默认端口 3066、不做旧版清理，不能当日常安装包）。
+   - **用户要求「打安装包 / 打包到桌面」时，仍用完整 release 打包**（`npm run tauri:build`，产出 `Agent2API_<版本>_x64-setup.exe`）：无论是否对外发布，交付给用户的安装包一律是 release 包；只有用户明确说要 debug 包时才用 `--debug`。
 2. **工作区隔离，禁止混装打包**：
    - 提交前先运行 `git status --short` 清点工作区。若存在不属于本次任务的未提交改动（尤其是前端源码），**不得直接带入前端产物重建与提交**，应先与用户确认拆分或先独立处理，避免未提交代码被 `pre-commit` 编入 `desktop-tauri/ui/` 导致 CI 的 `frontend-artifacts` 校验失败。
 3. **推送后核对 CI 状态**：
