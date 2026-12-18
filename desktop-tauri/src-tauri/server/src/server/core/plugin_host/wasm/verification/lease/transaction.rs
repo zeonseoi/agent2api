@@ -20,12 +20,15 @@ impl Transition {
         match self.change {
             Change::None => {}
             Change::Publish(id, meta) => {
-                if let Some(entry) = leases.entries.get_mut(&id) {
+                let target = if let Some(entry) = leases.entries.get_mut(&id) {
                     entry.meta = Some(meta);
+                    Some((entry.binding.provider.clone(), entry.binding.account.clone()))
+                } else {
+                    None
+                };
+                if let Some((provider, account)) = target {
+                    notify_claim_wake(&provider, &account);
                 }
-                crate::server::core::panel_events::notify(
-                    crate::server::core::panel_events::Change::ClaimVerification,
-                );
             }
             Change::Assign(id, client) => { if let Some(entry) = leases.entries.get_mut(&id) { entry.client = Some(client); } }
             Change::Submit(id, terminal) => {

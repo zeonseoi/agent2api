@@ -158,9 +158,7 @@ pub(super) async fn send_for_account<'a, 'b>(
                             target.account.as_ref(),
                         ),
                     };
-                    let client_level =
-                        crate::server::core::model_rules::read_client_level(prepared.body.as_ref());
-                    let level = wire.resolved_reasoning(client_level.as_deref());
+                    let level = wire.resolved_reasoning_for_body(prepared.body.as_ref());
                     prepared.wire_model = wire.model;
                     prepared.body.to_mut()["model"] = json!(prepared.wire_model);
                     prepared.wire_reasoning = upstream::payload::apply_reasoning(

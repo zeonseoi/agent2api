@@ -785,6 +785,13 @@ pub fn run() {
         })
         .setup(|app| {
             let handle = app.handle().clone();
+            let claim_wake = handle.clone();
+            server::core::plugin_host::set_claim_verification_wake_hook(move |provider, account| {
+                let _ = claim_wake.emit(
+                    "claim-verification-wake",
+                    serde_json::json!({ "provider": provider, "accountId": account }),
+                );
+            });
             server::core::update::set_desktop_shell(true);
             remote::set_client_version(handle.package_info().version.to_string());
             panel_session::initialize(&handle);

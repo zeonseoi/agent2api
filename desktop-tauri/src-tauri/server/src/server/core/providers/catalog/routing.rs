@@ -15,17 +15,18 @@ pub struct WireTarget {
     pub model: String,
     /// 这条映射上的思考等级绑定（固定档位或「下游 → 上游」映射表）。
     /// 具体注入哪个档位取决于**客户端这次请求带了什么**，由
-    /// [`Self::resolved_reasoning`] 在发送侧用客户端档位解析。
+    /// [`Self::resolved_reasoning_for_body`] 在发送侧用请求体解析。
     pub reasoning: model_rules::ReasoningBinding,
 }
 
 impl WireTarget {
-    /// 结合客户端本次请求的档位，算出实际要注入上游的档位（`None` = 不注入）。
+    /// 结合客户端本次请求体算出实际要注入上游的档位（`None` = 不注入）。
     ///
     /// 固定档位形态忽略客户端档位（无条件覆盖，旧行为）；映射表形态只改命中项，
-    /// 未命中或客户端没带档位时返回 `None`，发送体保持原样。
-    pub fn resolved_reasoning(&self, client_level: Option<&str>) -> Option<String> {
-        self.reasoning.resolve(client_level)
+    /// 未命中或客户端没带档位时返回 `None`，发送体保持原样。映射查表前先按官方
+    /// 思考开关/档位冲突归一取有效档位，避免冲突请求把已关闭的思考重新打开。
+    pub fn resolved_reasoning_for_body(&self, body: &Value) -> Option<String> {
+        self.reasoning.resolve_for_body(body)
     }
 }
 

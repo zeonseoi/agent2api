@@ -648,6 +648,8 @@ pub fn mark_makeup_result(
                 continue;
             }
             let attempts = schedule.makeup_attempts.get(provider).copied().unwrap_or(0) + 1;
+            // 重新进入补签失败态时撤掉「今天已补完」标记，避免后续主轮/补签被挡住
+            schedule.last_retried_providers.remove(provider);
             schedule.makeup_attempts.insert(provider.clone(), attempts);
             let wait = times::makeup_backoff_ms(attempts, gap_ms);
             schedule

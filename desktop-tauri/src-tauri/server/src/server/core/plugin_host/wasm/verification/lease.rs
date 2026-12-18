@@ -2,7 +2,7 @@
 mod transaction;
 
 use std::collections::HashMap;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -20,6 +20,84 @@ use crate::server::core::account_store::{AccountStore, plugin_accounts};
 
 pub(crate) const MAX_WAIT_MS: u64 = 50_000;
 const MAX_PENDING: usize = 128;
+const CLIENT_READY_TTL_MS: i64 = 30_000;
+const UNATTENDED_CLIENT_WAIT: Duration = Duration::from_millis(4_000);
+
+type ClaimTarget = (String, String);
+
+#[derive(Default)]
+struct WakeState {
+    active: HashMap<ClaimTarget, usize>,
+    ready: HashMap<ClaimTarget, i64>,
+}
+
+fn wake_state() -> &'static Mutex<WakeState> {
+    static WAKE: OnceLock<Mutex<WakeState>> = OnceLock::new();
+    WAKE.get_or_init(|| Mutex::new(WakeState::default()))
+}
+
+type WakeHook = Box<dyn Fn(&str, &str) + Send + Sync>;
+
+static WAKE_HOOK: OnceLock<WakeHook> = OnceLock::new();
+
+/// 注册领取验证唤醒监听；桌面壳用它把按需 wake 事件定向推给界面。
+pub(crate) fn set_claim_verification_wake_hook<F>(hook: F)
+where
+    F: Fn(&str, &str) + Send + Sync + 'static,
+{
+    let _ = WAKE_HOOK.set(Box::new(hook));
+}
+
+/// 同步通知面板事件与桌面壳：某个账号需要界面立即上报一次领取验证客户端状态。
+pub(super) fn notify_claim_wake(provider: &str, account: &str) {
+    crate::server::core::panel_events::notify(
+        crate::server::core::panel_events::Change::ClaimVerification,
+    );
+    if let Some(hook) = WAKE_HOOK.get() {
+        hook(provider, account);
+    }
+}
+
+fn register_unattended(provider: &str, account: &str) {
+    let mut state = wake_state().lock().unwrap_or_else(|error| error.into_inner());
+    *state.active.entry((provider.to_string(), account.to_string())).or_insert(0) += 1;
+}
+
+fn unregister_unattended(provider: &str, account: &str) {
+    let key = (provider.to_string(), account.to_string());
+    let mut state = wake_state().lock().unwrap_or_else(|error| error.into_inner());
+    let remove = state.active.get_mut(&key).is_some_and(|count| {
+        *count = count.saturating_sub(1);
+        *count == 0
+    });
+    if remove {
+        state.active.remove(&key);
+    }
+}
+
+fn active_targets() -> Vec<ClaimTarget> {
+    let state = wake_state().lock().unwrap_or_else(|error| error.into_inner());
+    state.active.keys().cloned().collect()
+}
+
+fn has_active_targets() -> bool {
+    let state = wake_state().lock().unwrap_or_else(|error| error.into_inner());
+    !state.active.is_empty()
+}
+
+pub(super) fn note_client_ready(provider: &str, account: &str) {
+    let now = crate::server::logging::now_ms();
+    let mut state = wake_state().lock().unwrap_or_else(|error| error.into_inner());
+    state.ready.retain(|_, seen| now.saturating_sub(*seen) < CLIENT_READY_TTL_MS);
+    state.ready.insert((provider.to_string(), account.to_string()), now);
+}
+
+fn client_ready(provider: &str, account: &str) -> bool {
+    let now = crate::server::logging::now_ms();
+    let mut state = wake_state().lock().unwrap_or_else(|error| error.into_inner());
+    state.ready.retain(|_, seen| now.saturating_sub(*seen) < CLIENT_READY_TTL_MS);
+    state.ready.contains_key(&(provider.to_string(), account.to_string()))
+}
 
 #[derive(Clone)]
 struct Binding {
@@ -82,6 +160,9 @@ pub(crate) struct Owner {
     /// 只下发、不据此拒绝：拦截交给界面（以及插件自己按 `manual` 早退），
     /// 避免宿主替提供商决定「这次签到要不要人」。
     manual: Option<bool>,
+    /// `manual == Some(false)` 的无人值守领取：宿主在调用插件前按需唤醒界面并等待
+    /// 一次 ready 上报，避免插件 `prepare()` 在拿到客户端前直接以 428 落 captcha 档。
+    unattended: bool,
 }
 
 impl Owner {
@@ -95,10 +176,37 @@ impl Owner {
         let account = text(params, "account", 512)?.to_string();
         static IDS: AtomicU64 = AtomicU64::new(1);
         let id = IDS.fetch_update(Ordering::AcqRel, Ordering::Acquire, |id| id.checked_add(1)).map_err(|_| unavailable())?;
-        Ok(Some(Self { life: Arc::new(Life { id, host: Arc::downgrade(&current), shared: Arc::downgrade(shared),
+        let manual = params["manual"].as_bool();
+        let unattended = manual == Some(false);
+        let owner = Self { life: Arc::new(Life { id, host: Arc::downgrade(&current), shared: Arc::downgrade(shared),
             generation: host.generation.load(Ordering::Acquire), deadline: Instant::now() + timeout,
             cancel: shared.cancel.child_token() }), store: plugin_accounts::shared().ok_or_else(unavailable)?,
-            account, manual: params["manual"].as_bool(), provider: provider.clone() }))
+            account, manual, provider: provider.clone(), unattended };
+        if unattended && owner.life.alive() {
+            register_unattended(&owner.provider, &owner.account);
+            notify_claim_wake(&owner.provider, &owner.account);
+        }
+        Ok(Some(owner))
+    }
+
+    /// 无人值守领取在真正进入插件前，先定向唤醒界面等待一次 ready 客户端上报。
+    /// 已有近期 ready 心跳则直接返回；等待有上限，不改变插件侧「不等待」的语义。
+    pub(in crate::server::core::plugin_host::wasm) async fn await_unattended_client(&self) {
+        if !self.unattended || !self.life.alive() { return; }
+        let deadline = Instant::now() + UNATTENDED_CLIENT_WAIT;
+        let mut last_wake = Instant::now();
+        loop {
+            if !self.life.alive() || client_ready(&self.provider, &self.account) { return; }
+            let now = Instant::now();
+            if now >= deadline { return; }
+            if now.saturating_duration_since(last_wake) >= Duration::from_millis(1000) {
+                notify_claim_wake(&self.provider, &self.account);
+                last_wake = now;
+            }
+            let wait = deadline.saturating_duration_since(Instant::now());
+            if wait.is_zero() { return; }
+            tokio::time::sleep(wait.min(Duration::from_millis(100))).await;
+        }
     }
 
     async fn snapshot(&self) -> Result<Value, proto::WireError> {
@@ -123,6 +231,9 @@ impl Owner {
 impl Drop for Owner {
     fn drop(&mut self) {
         self.life.cancel.cancel();
+        if self.unattended {
+            unregister_unattended(&self.provider, &self.account);
+        }
         let mut all = state::conversations().lock().unwrap_or_else(|error| error.into_inner());
         let ConversationState { state, leases } = &mut *all;
         let ids: Vec<_> = leases.entries.iter().filter(|(_, entry)| entry.owner_id == self.life.id).map(|(id, _)| id.clone()).collect();
@@ -198,32 +309,38 @@ fn waiting_entries(leases: &Registry) -> impl Iterator<Item = &Entry> {
 }
 
 pub(crate) fn waiting_targets() -> Vec<Value> {
-    let Ok(mut all) = state::conversations().lock() else {
-        return Vec::new();
-    };
-    let ConversationState { state, leases } = &mut *all;
-    leases.prune(state);
     let mut seen = std::collections::HashSet::new();
     let mut targets = Vec::new();
-    for entry in waiting_entries(leases) {
-        if seen.insert((entry.binding.provider.as_str(), entry.binding.account.as_str())) {
-            targets.push(json!({
-                "provider": entry.binding.provider,
-                "accountId": entry.binding.account,
-            }));
+    if let Ok(mut all) = state::conversations().lock() {
+        let ConversationState { state, leases } = &mut *all;
+        leases.prune(state);
+        for entry in waiting_entries(leases) {
+            if seen.insert((entry.binding.provider.clone(), entry.binding.account.clone())) {
+                targets.push(json!({
+                    "provider": entry.binding.provider,
+                    "accountId": entry.binding.account,
+                }));
+            }
+        }
+    }
+    for (provider, account) in active_targets() {
+        if seen.insert((provider.clone(), account.clone())) {
+            targets.push(json!({ "provider": provider, "accountId": account }));
         }
     }
     targets
 }
 
 pub(crate) fn has_waiting_tasks() -> bool {
-    let Ok(mut all) = state::conversations().lock() else {
-        return false;
+    let leases_active = match state::conversations().lock() {
+        Ok(mut all) => {
+            let ConversationState { state, leases } = &mut *all;
+            leases.prune(state);
+            waiting_entries(leases).next().is_some()
+        }
+        Err(_) => false,
     };
-    let ConversationState { state, leases } = &mut *all;
-    leases.prune(state);
-    let active = waiting_entries(leases).next().is_some();
-    active
+    leases_active || has_active_targets()
 }
 
 #[derive(Default)]
@@ -413,6 +530,10 @@ pub(in crate::server::core::plugin_host::wasm) async fn state_invoke(context: &C
 
 pub(in crate::server::core::plugin_host::wasm) fn project(call: &VerificationCall, result: Value) -> Result<Value, proto::WireError> {
     if !call.action.claim() { return Ok(result); }
+    if call.action == Action::ClaimPoll && call.payload["ready"] == true
+        && result.get("supported").and_then(Value::as_bool) != Some(false) {
+        note_client_ready(&call.provider, &call.account);
+    }
     if call.action == Action::ClaimComplete {
         if call.committed.load(Ordering::Acquire) { return Ok(json!({ "accepted": true })); }
         let mut all = state::conversations().lock().map_err(|_| unavailable())?;
@@ -448,4 +569,28 @@ pub(in crate::server::core::plugin_host::wasm) fn project(call: &VerificationCal
             task
         }).unwrap_or(Value::Null);
     Ok(json!({ "supported": true, "pollMs": 5000, "active": !task.is_null(), "task": task }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ready_heartbeat_is_scoped_to_provider_and_account() {
+        note_client_ready("wake-test-provider", "wake-test-account");
+        assert!(client_ready("wake-test-provider", "wake-test-account"));
+        assert!(!client_ready("wake-test-provider", "wake-test-other"));
+        assert!(!client_ready("wake-test-other", "wake-test-account"));
+    }
+
+    #[test]
+    fn unattended_targets_refcount_active_claims() {
+        register_unattended("wake-test-target", "account");
+        register_unattended("wake-test-target", "account");
+        assert!(active_targets().contains(&("wake-test-target".to_string(), "account".to_string())));
+        unregister_unattended("wake-test-target", "account");
+        assert!(active_targets().contains(&("wake-test-target".to_string(), "account".to_string())));
+        unregister_unattended("wake-test-target", "account");
+        assert!(!active_targets().contains(&("wake-test-target".to_string(), "account".to_string())));
+    }
 }

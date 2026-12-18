@@ -1164,6 +1164,7 @@ const BRIDGE_JS: &str = r#"
 
     // ── 事件 ──
     onStateChanged: callback => on('accounts:state-changed', callback),
+    onClaimVerificationWake: callback => on('claim-verification-wake', callback),
     onAutoMaintained: callback => on('accounts:auto-maintained', callback),
     // 启动失败（含端口冲突）。payload 是 StartupFailure：
     // { message, conflict, canEndOccupant }。事件只是「去查一次」的提醒，

@@ -246,7 +246,14 @@ impl AutoCheckin {
                     .unwrap_or_default();
                 let done: Vec<String> = fired_scope
                     .iter()
-                    .filter(|provider| !pending.iter().any(|item| item == *provider))
+                    .filter(|provider| {
+                        !pending.iter().any(|item| item == *provider)
+                            // 还有账号没到随机时刻（未尝试）时不能把这家记成「今天补完」，
+                            // 否则后续主轮失败会被 `lastRetriedProviders` 挡掉
+                            && schedule
+                                .as_ref()
+                                .is_some_and(|current| times::main_fired(current, provider, &today))
+                    })
                     .cloned()
                     .collect();
                 checkin_schedules::mark_makeup_result(

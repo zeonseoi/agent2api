@@ -387,7 +387,8 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
   const boundBinding = model ? bindingLevelOf(model.id, model.id, provider) : { fixed: '', map: [] }
   const boundLevel = boundBinding.fixed
   const boundMap = boundBinding.map
-  const hasActiveBoundLevel = !defaultClosed && (boundMap.length > 0 || Boolean(boundLevel))
+  // 映射表不是固定覆盖：官方默认最高档仍要先发给映射表做改写（发空档位等于不注入）
+  const hasActiveBoundLevel = !defaultClosed && Boolean(boundLevel)
   const defaultReasoningFor = (nextMode: ModelTestMode): string => defaultTestReasoning({
     mode: nextMode,
     isNonChat,

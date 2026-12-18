@@ -51,9 +51,8 @@ pub(super) async fn forward(
     if !wire_model.is_empty() {
         outbound["model"] = wire_model.clone().into();
     }
-    // 映射表形态按客户端本次请求的档位查表；固定档位形态无条件覆盖。
-    let client_level = model_rules::read_client_level(body);
-    if let Some(level) = reasoning.resolve(client_level.as_deref()) {
+    // 映射表形态按客户端本次请求的有效档位查表（先做官方冲突归一）；固定档位形态无条件覆盖。
+    if let Some(level) = reasoning.resolve_for_body(body) {
         let level = level.trim();
         if !level.is_empty() && !model_rules::reasoning_is_off(level) {
             match protocol {

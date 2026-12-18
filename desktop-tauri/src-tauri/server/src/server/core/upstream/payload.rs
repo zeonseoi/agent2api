@@ -453,15 +453,14 @@ pub(super) async fn send_body<'a>(
         return Ok(SendBody { body, wire_model: requested, wire_reasoning: None });
     };
     // 复用前文一次解析出的该家真名与思考等级绑定（同源，见模块头）。
-    // 映射表形态要按**客户端这次请求的档位**查表，所以先读出客户端档位；
-    // 固定档位形态忽略它（无条件覆盖，旧行为）。
-    let client_level = crate::server::core::model_rules::read_client_level(body.as_ref());
+    // 映射表形态要按客户端这次请求的**有效**档位查表（先做官方冲突归一），
+    // 固定档位形态忽略请求体（无条件覆盖，旧行为）。
     ctx.telemetry.note_upstream_model(&wire.model);
     rewrite_model(&mut body, &requested, &wire.model, provider_id);
     if ctx.compact_routed {
         crate::server::core::compact_routing::parameters::cap_output(&mut body, provider_id, &wire.model);
     }
-    let level = wire.resolved_reasoning(client_level.as_deref());
+    let level = wire.resolved_reasoning_for_body(body.as_ref());
     let reasoning = apply_reasoning_outcome(
         &mut body,
         provider_id,

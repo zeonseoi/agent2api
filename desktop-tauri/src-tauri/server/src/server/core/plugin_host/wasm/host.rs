@@ -211,6 +211,9 @@ impl Host {
         // 与普通入口相同的前置保护和验证码所有者，account.get及统一解码仍由原内核完成。
         super::managed::guard_ordinary(&runtime.shared.options, method, &params)?;
         let owner = super::verification::lease::Owner::new(self, &runtime.shared, method, &params, timeout)?;
+        if let Some(owner) = &owner {
+            owner.await_unattended_client().await;
+        }
         let persistence = super::checkin_call::persistence::PersistenceSlot::for_call(&call);
         let original = call.clone();
         let reply = runtime.invoke_checkin(call, params, timeout, owner, persistence.clone()).await;
@@ -373,6 +376,9 @@ impl Host {
         let proxy_overridden = params["proxy_override"] == true;
         let submitted = (method == "login.submit").then(|| params.clone());
         let claim_owner = super::verification::lease::Owner::new(self, &runtime.shared, method, &params, timeout)?;
+        if let Some(owner) = &claim_owner {
+            owner.await_unattended_client().await;
+        }
         let reply = if let Some(call) = sms {
             let result = tokio::select! {
                 biased;

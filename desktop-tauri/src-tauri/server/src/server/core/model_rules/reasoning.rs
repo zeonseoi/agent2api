@@ -153,6 +153,20 @@ impl ReasoningBinding {
         }
         self.fixed.clone()
     }
+
+    /// 从原始请求体解析要注入的上游档位。
+    ///
+    /// 映射形态先按官方冲突归一（思考开关与档位冲突时移除冲突档位）再取客户端档位：
+    /// 例如 `thinking.type = disabled` + `reasoning_effort = max` 应视为未指定档位，
+    /// 不能借映射把已关闭的思考重新打开。固定形态保持无条件覆盖，不读请求体。
+    pub fn resolve_for_body(&self, body: &Value) -> Option<String> {
+        if self.map.is_empty() {
+            return self.fixed.clone();
+        }
+        let normalized = normalize_conflicting_thinking_effort(body).map(|(value, _)| value);
+        let level = read_client_level(normalized.as_ref().unwrap_or(body));
+        self.resolve(level.as_deref())
+    }
 }
 
 /// 写侧严格校验 `reasoningMap`：数组形态 `[{from, to}]`，两端都必须非空且
@@ -666,6 +680,29 @@ mod tests {
         };
         assert_eq!(binding.resolve(Some("max")).as_deref(), Some("extra_high"));
         assert_eq!(binding.resolve(Some("medium")), None);
+    }
+
+    #[test]
+    fn resolve_for_body_uses_official_conflict_normalization_before_mapping() {
+        let binding = ReasoningBinding {
+            fixed: None,
+            map: vec![pair("max", "extra_high"), pair("high", "xhigh")],
+        };
+        // 关闭思考 + 正向档位是冲突组合：官方归一移除档位后不再命中映射
+        let conflict = json!({
+            "thinking": { "type": "disabled" },
+            "reasoning_effort": "max"
+        });
+        assert_eq!(binding.resolve_for_body(&conflict), None);
+        // 一致组合按映射改写
+        let consistent = json!({
+            "thinking": { "type": "enabled" },
+            "reasoning_effort": "max"
+        });
+        assert_eq!(binding.resolve_for_body(&consistent).as_deref(), Some("extra_high"));
+        // 固定档位仍无条件覆盖冲突请求
+        let fixed = ReasoningBinding { fixed: Some("low".to_string()), map: Vec::new() };
+        assert_eq!(fixed.resolve_for_body(&conflict).as_deref(), Some("low"));
     }
 
     #[test]

@@ -32,7 +32,6 @@ pub(super) fn supports_images(provider: &str, model: &str) -> Option<bool> {
 /// 固定档位形态直接返回固定值。视觉目标只能持久化一个字符串，所以这里
 /// 在解析时就把映射表「定档」，而不是留到转发时才查。
 fn resolved_level(ctx: &ProviderContext<'_>, provider: &str, model: &str, direct: bool) -> String {
-    let client = crate::server::core::model_rules::read_client_level(ctx.body);
     let binding = if crate::server::core::custom_providers::is_custom_provider_id(provider) {
         if direct {
             crate::server::core::custom_providers::direct_wire_model_for(provider, model).1
@@ -44,7 +43,7 @@ fn resolved_level(ctx: &ProviderContext<'_>, provider: &str, model: &str, direct
     } else {
         catalog::wire_target_for_provider(model, provider, None).reasoning
     };
-    binding.resolve(client.as_deref()).unwrap_or_default()
+    binding.resolve_for_body(ctx.body).unwrap_or_default()
 }
 
 fn compatible(target: &VisionTarget, needs: &RequestNeeds) -> Option<String> {

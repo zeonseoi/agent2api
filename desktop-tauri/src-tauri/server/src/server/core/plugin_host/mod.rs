@@ -106,6 +106,14 @@ pub(crate) use packages::prepare as prepare_pack;
 pub(crate) use compatibility::provider_error as provider_compatibility_error;
 pub(crate) use process::redact as redact_diagnostic;
 
+/// 注册领取验证按需唤醒监听；桌面壳用它把 `{provider, accountId}` 事件定向推给界面。
+pub fn set_claim_verification_wake_hook<F>(hook: F)
+where
+    F: Fn(&str, &str) + Send + Sync + 'static,
+{
+    wasm::verification::set_claim_verification_wake_hook(hook);
+}
+
 /// 当前平台的目标三元组（界面提示「下载哪个平台的包」用）。
 pub fn host_target() -> String {
     rpc::target_triple()

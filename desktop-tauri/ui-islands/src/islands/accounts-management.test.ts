@@ -631,7 +631,7 @@ describe('Issue #930：实时通知、列表详情超时收敛与空闲零轮询
     expect(desktop.zcodeCaptchaStats).toHaveBeenCalledTimes(0)
   })
 
-  it('桌面端具备静默求解器时保留后台轮询上报 ready，供小浣熊无人值守签到识别客户端', async () => {
+  it('具备静默求解器的桌面端维持空闲零轮询，收到定向 wake 时按需上报 ready', async () => {
     vi.useFakeTimers()
     const raccoon = makeAccount({ id: 'r1', provider: 'raccoon' })
     installBaseGlobals([raccoon])
@@ -647,9 +647,15 @@ describe('Issue #930：实时通知、列表详情超时收敛与空闲零轮询
       workbuddyDesktop: {
         platform: string
         zcodeClaimVerification: ReturnType<typeof vi.fn>
+        onClaimVerificationWake?: (callback: (target?: { provider?: string; accountId?: string }) => void) => () => void
       }
     }).workbuddyDesktop
     desktop.platform = 'windows'
+    let wakeListener: ((target?: { provider?: string; accountId?: string }) => void) | undefined
+    desktop.onClaimVerificationWake = callback => {
+      wakeListener = callback
+      return () => { wakeListener = undefined }
+    }
     ;(window as unknown as { wbAliyunCaptcha?: unknown }).wbAliyunCaptcha = {
       solveSilently: vi.fn(),
       isBusy: () => false,
@@ -658,6 +664,11 @@ describe('Issue #930：实时通知、列表详情超时收敛与空闲零轮询
     const claimSrc = fs.readFileSync(path.resolve(__dirname, '../../../ui/zcode-claim-verification.js'), 'utf8')
     new Function(claimSrc)()
 
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(desktop.zcodeClaimVerification).toHaveBeenCalledTimes(0)
+    expect(wakeListener).toBeTypeOf('function')
+
+    wakeListener!({ provider: 'raccoon', accountId: 'r1' })
     await vi.advanceTimersByTimeAsync(1)
     expect(desktop.zcodeClaimVerification).toHaveBeenCalledTimes(1)
     expect(desktop.zcodeClaimVerification.mock.calls[0]?.[0]).toMatchObject({
@@ -667,8 +678,8 @@ describe('Issue #930：实时通知、列表详情超时收敛与空闲零轮询
       ready: true,
     })
 
-    await vi.advanceTimersByTimeAsync(5_000)
-    expect(desktop.zcodeClaimVerification).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(desktop.zcodeClaimVerification).toHaveBeenCalledTimes(1)
     delete (window as unknown as { wbAliyunCaptcha?: unknown }).wbAliyunCaptcha
   })
 })

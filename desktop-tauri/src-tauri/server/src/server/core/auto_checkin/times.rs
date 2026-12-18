@@ -212,7 +212,11 @@ pub fn retry_due_providers(
         .providers
         .iter()
         .filter(|provider| crate::server::core::plugin_host::serves_provider(target::provider_id(provider)))
-        .filter(|provider| !fired_on(&schedule.last_retried_providers, provider, today))
+        // 已记过补完的家若又出现失败条目（例如当天新加入的账号失败），仍允许补签
+        .filter(|provider| {
+            !fired_on(&schedule.last_retried_providers, provider, today)
+                || failed_providers.iter().any(|item| item == *provider)
+        })
         .filter(|provider| main_fired(schedule, provider, today))
         .filter(|provider| {
             // 有已失败账号的家立刻可补；其余仍等各自的补签点

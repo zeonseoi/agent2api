@@ -2786,6 +2786,7 @@ pub fn shim_js() -> &'static str {
       stateListeners.add(callback);
       return function () { stateListeners.delete(callback); };
     },
+    onClaimVerificationWake: function () { return function () {}; },
     // 后端主动推送的维护提醒在网页端没有对应物：订阅合法但不触发
     onAutoMaintained: function () { return function () {}; },
     onBackendError: function () { return function () {}; },

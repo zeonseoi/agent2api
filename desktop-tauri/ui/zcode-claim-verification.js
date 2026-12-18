@@ -3,7 +3,6 @@
   const POLL_MS = 5000;
   const WATCH_POLL_MS = 400;
   const WAKE_WINDOW_MS = 45000;
-  const IDLE_POLL_MS = 30000;
   const clientId = window.crypto?.randomUUID?.() || `claim-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   let timer = 0;
   let polling = false;
@@ -17,6 +16,7 @@
   let wakeUntil = 0;
   let wakeQueue = [];
   let unsubscribe = null;
+  let unsubscribeWake = null;
   let watchSeq = 0;
   const watchers = new Map();
   const watcherWaiters = new Set();
@@ -71,25 +71,11 @@
     return window.workbuddyDesktop?.platform === 'web' && document.visibilityState !== 'visible';
   }
 
-  /**
-   * 桌面端具备静默求解器时，空闲期保留低频轮询上报 ready。
-   *
-   * 官方 v3.7.3 起空闲不轮询、改由 wake 按需唤醒；但小浣熊无人值守签到在插件
-   * 的 `prepare()` 里先检查是否有刚轮询过且 ready 的客户端，没有就直接 428 落
-   * captcha 档（`check_client_ready`），而插件的 wake 是开出租约之后才发出的。
-   * 定时签到没有 watcher / wake，只能靠客户端常驻轮询让插件看到 ready，fork 的
-   * 屏幕外静默求解才有机会被调用。网页端没有本地静默求解需求，维持按需轮询。
-   */
-  function idleReadyPolling() {
-    const platform = window.workbuddyDesktop?.platform;
-    return Boolean(platform) && platform !== 'web' && typeof window.wbAliyunCaptcha?.solveSilently === 'function';
-  }
-
   function shouldPoll() {
     if (stopped) return false;
     if (active) return true;
     if (webHidden()) return false;
-    return watchers.size > 0 || hasWake() || idleReadyPolling();
+    return watchers.size > 0 || hasWake();
   }
 
   function scheduleNext(delay) {
@@ -236,14 +222,19 @@
 
   function subscribe() {
     if (!unsubscribe && window.wbApp?.subscribeRefresh) unsubscribe = window.wbApp.subscribeRefresh(guard);
+    if (!unsubscribeWake && typeof window.workbuddyDesktop?.onClaimVerificationWake === 'function') {
+      unsubscribeWake = window.workbuddyDesktop.onClaimVerificationWake(target => {
+        if (target && text(target.provider) && text(target.accountId)) wake([target]);
+        else wake();
+      });
+    }
   }
 
   async function poll() {
     if (stopped) return;
     const watching = watchers.size > 0;
     const waking = !active && !watching && hasWake();
-    const idle = !active && !watching && !waking && idleReadyPolling();
-    if (!active && !watching && !waking && !idle) {
+    if (!active && !watching && !waking) {
       window.clearTimeout(timer);
       timer = 0;
       return;
@@ -288,13 +279,9 @@
         }
       }
       if (!hasWake() && !selected) wakeUntil = 0;
-    } else if (idle && list.length > 0) {
-      selected = list[(list.findIndex(account => accountKey(account) === lastAccount) + 1) % list.length];
-      if (selected) lastAccount = accountKey(selected);
     }
     if (!selected) {
       if (watching || hasWake()) scheduleNext(WATCH_POLL_MS);
-      else if (idle || idleReadyPolling()) scheduleNext(IDLE_POLL_MS);
       else {
         window.clearTimeout(timer);
         timer = 0;
@@ -336,10 +323,7 @@
         }
         return;
       }
-      if (result?.supported === false) {
-        delay = watching || hasWake() ? WATCH_POLL_MS : (idle && list.length <= 1 ? IDLE_POLL_MS : POLL_MS);
-        return;
-      }
+      if (result?.supported === false) { delay = watching || hasWake() ? WATCH_POLL_MS : POLL_MS; return; }
       // 接不接这个任务由 `canVerify(task)` 按任务本身判定：`ready` 只用于向宿主
       // 上报「界面现在能不能做交互式验证」，无人值守的静默求解不受它限制。
       if (!active && result?.task) {
@@ -348,7 +332,7 @@
       }
     } catch {
       // 不重试领取或回传票据；下一拍只发新的只读账号轮询。
-      delay = active || watching || hasWake() ? interval : (idle ? IDLE_POLL_MS : POLL_MS);
+      delay = active || watching || hasWake() ? interval : POLL_MS;
     } finally {
       polling = false;
       if (epoch === generation) scheduleNext(delay);
@@ -592,6 +576,8 @@
     publish(null);
     unsubscribe?.();
     unsubscribe = null;
+    unsubscribeWake?.();
+    unsubscribeWake = null;
   }
 
   window.wbZcodeClaimVerification = { cancel, status: () => value, watch, wake };
