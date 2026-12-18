@@ -630,4 +630,45 @@ describe('Issue #930：实时通知、列表详情超时收敛与空闲零轮询
     expect(desktop.zcodeClaimVerification).toHaveBeenCalledTimes(1)
     expect(desktop.zcodeCaptchaStats).toHaveBeenCalledTimes(0)
   })
+
+  it('桌面端具备静默求解器时保留后台轮询上报 ready，供小浣熊无人值守签到识别客户端', async () => {
+    vi.useFakeTimers()
+    const raccoon = makeAccount({ id: 'r1', provider: 'raccoon' })
+    installBaseGlobals([raccoon])
+    const wbApp = (window as unknown as {
+      wbApp: { getState: () => Record<string, unknown> }
+    }).wbApp
+    const baseGetState = wbApp.getState
+    wbApp.getState = () => ({
+      ...baseGetState(),
+      claimVerificationProviders: ['zcode', 'zcode-intl', 'raccoon'],
+    })
+    const desktop = (window as unknown as {
+      workbuddyDesktop: {
+        platform: string
+        zcodeClaimVerification: ReturnType<typeof vi.fn>
+      }
+    }).workbuddyDesktop
+    desktop.platform = 'windows'
+    ;(window as unknown as { wbAliyunCaptcha?: unknown }).wbAliyunCaptcha = {
+      solveSilently: vi.fn(),
+      isBusy: () => false,
+    }
+
+    const claimSrc = fs.readFileSync(path.resolve(__dirname, '../../../ui/zcode-claim-verification.js'), 'utf8')
+    new Function(claimSrc)()
+
+    await vi.advanceTimersByTimeAsync(1)
+    expect(desktop.zcodeClaimVerification).toHaveBeenCalledTimes(1)
+    expect(desktop.zcodeClaimVerification.mock.calls[0]?.[0]).toMatchObject({
+      action: 'poll',
+      provider: 'raccoon',
+      accountId: 'r1',
+      ready: true,
+    })
+
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(desktop.zcodeClaimVerification).toHaveBeenCalledTimes(2)
+    delete (window as unknown as { wbAliyunCaptcha?: unknown }).wbAliyunCaptcha
+  })
 })
