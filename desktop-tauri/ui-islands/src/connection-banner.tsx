@@ -2,8 +2,10 @@ import * as React from 'react'
 import { Button, Spinner, cn } from '@ui'
 import { t } from './i18n'
 import {
+  canRestartForFailure,
   dismissConnectionBanner,
   probeBackendConnection,
+  restartForFailure,
   startConnectionMonitor,
   useConnectionBannerState,
 } from './connection-status'
@@ -28,6 +30,8 @@ export function ConnectionBanner() {
 
   const starting = banner.kind === 'starting'
   const failed = banner.kind === 'failed'
+  // 本地启动失败是进程内终态，重新探测不会有结果；此时「重试」改为整进程重启
+  const restartOnRetry = failed && canRestartForFailure()
   const reason = failed ? banner.reason.trim() : ''
   const message = starting
     ? t('本地网关正在启动，请稍候…')
@@ -83,10 +87,10 @@ export function ConnectionBanner() {
           variant='ghost'
           size='xs'
           disabled={banner.probing}
-          onClick={() => void probeBackendConnection()}
+          onClick={() => { void (restartOnRetry ? restartForFailure() : probeBackendConnection()) }}
           className='h-6 px-2 text-[11.5px] text-foreground hover:bg-control-hover'
         >
-          {t('重试')}
+          {restartOnRetry ? t('重启程序') : t('重试')}
         </Button>
         <Button
           type='button'

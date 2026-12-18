@@ -26,11 +26,12 @@ type ConnectionBridge = {
   getBackendStatus?(): Promise<BackendStatusPayload | null | undefined>
   onBackendError?(callback: (payload: unknown) => void): (() => void) | void
   onBackendReady?(callback: () => void): (() => void) | void
+  restartApp?(): Promise<unknown>
 }
 
 type HostWindow = Window & {
   workbuddyDesktop?: ConnectionBridge
-  wbApp?: { refresh?: (opts?: { force?: boolean }) => Promise<unknown> | void }
+  wbApp?: { refresh?: (opts?: { force?: boolean }) => Promise<unknown> | void; toast?: (message: string, kind?: string) => void }
   wbPortPanel?: { sync?: (options?: { force?: boolean }) => Promise<void> }
 }
 
@@ -498,6 +499,32 @@ export async function probeBackendConnection(): Promise<boolean> {
 
 export function dismissConnectionBanner(): void {
   patch({ dismissed: true })
+}
+
+/**
+ * 本地启动失败后进程内是终态：`backend_status` 只会原样返回同一个失败，
+ * 重新探测不可能恢复，只能整进程重启（`restart_app`）。
+ */
+export function canRestartForFailure(): boolean {
+  return isLocalDesktop() && typeof bridge()?.restartApp === 'function'
+}
+
+/** 重启桌面程序；壳侧会拉起新进程，失败时用 toast 提示原因并保留当前提示条。 */
+export async function restartForFailure(): Promise<boolean> {
+  const api = bridge()
+  if (!api?.restartApp) return false
+  patch({ probing: true })
+  try {
+    host().wbApp?.toast?.(t('正在重启…'))
+    await api.restartApp()
+    return true
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    host().wbApp?.toast?.(t('重启失败：{reason}', { reason: message }), 'err')
+    return false
+  } finally {
+    patch({ probing: false })
+  }
 }
 
 export function setConnectionRecoveredHandler(handler: ((message: string) => void) | null): void {
