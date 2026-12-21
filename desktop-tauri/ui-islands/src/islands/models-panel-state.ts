@@ -248,20 +248,21 @@ export function visibilityOf(model: ManageModel): 'visible' | 'hidden' | 'undecl
  * 列的 key 用表格里既有的 `data-col`（table-columns.js 的列宽登记与表头 th 同名）。
  * 方案 A 精简 6 列默认视图（选择 / 上游模型 / 成本 / 规格与能力 / 模型映射 / 操作），
  * 倍率 / 可见性 / 来源默认折叠进成本列与名称异常微标，用户可在列设置里随时单独展开。
- * schemaVersion 升至 2，自动把老用户的 10 列缓存迁移到精简默认配置。
+ * schemaVersion 升至 3，新增「行为指纹」列并自动迁移老用户的列缓存。
  */
-const COLUMNS_SCHEMA_VERSION = 2
+const COLUMNS_SCHEMA_VERSION = 3
 
 const COLUMNS: ColumnDecl[] = [
   { key: 'check', label: t('选择'), align: 'center' },
-  { key: 'model', label: t('上游模型'), desc: t('模型 ID、名称与非默认状态标'), locked: true },
-  { key: 'rate', label: t('倍率'), desc: t('单独展开积分倍率（默认已并入成本列）'), align: 'center', legacyAlign: 'left', visible: false },
+  { key: 'model', label: t('上游模型'), locked: true },
+  { key: 'fingerprint', label: t('行为指纹'), align: 'center', legacyAlign: 'left' },
+  { key: 'rate', label: t('倍率'), align: 'center', legacyAlign: 'left', visible: false },
   { key: 'description', label: t('简介'), desc: t('上游清单里的中文简介（仅有部分家提供）') },
-  { key: 'pricing', label: t('成本'), desc: t('单价、计价来源与积分倍率'), align: 'center', legacyAlign: 'left' },
-  { key: 'visibility', label: t('可见性'), desc: t('官方是否展示（不展示默认已在名称旁标注）'), align: 'center', legacyAlign: 'left', visible: false },
-  { key: 'source', label: t('来源'), desc: t('远程 / 内置 / 手动（非远程默认已在名称旁标注）'), align: 'center', legacyAlign: 'left', visible: false },
-  { key: 'spec', label: t('规格与能力'), desc: t('上下文窗口、最大输出与四项能力'), align: 'center', legacyAlign: 'left' },
-  { key: 'alias', label: t('模型映射'), desc: t('对外名称、开关与思考等级') },
+  { key: 'pricing', label: t('成本'), align: 'center', legacyAlign: 'left' },
+  { key: 'visibility', label: t('可见性'), align: 'center', legacyAlign: 'left', visible: false },
+  { key: 'source', label: t('来源'), align: 'center', legacyAlign: 'left', visible: false },
+  { key: 'spec', label: t('规格与能力'), align: 'center', legacyAlign: 'left' },
+  { key: 'alias', label: t('模型映射') },
   { key: 'act', label: t('操作'), align: 'right', locked: true },
 ]
 

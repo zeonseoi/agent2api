@@ -670,8 +670,10 @@ describe('Issue #930：实时通知、列表详情超时收敛与空闲零轮询
 
     wakeListener!({ provider: 'raccoon', accountId: 'r1' })
     await vi.advanceTimersByTimeAsync(1)
-    expect(desktop.zcodeClaimVerification).toHaveBeenCalledTimes(1)
-    expect(desktop.zcodeClaimVerification.mock.calls[0]?.[0]).toMatchObject({
+    // 官方 v3.7.4：wake 轮询先查 `pending`（具备求解能力即上报），再发 `poll`
+    expect(desktop.zcodeClaimVerification).toHaveBeenCalledTimes(2)
+    expect(desktop.zcodeClaimVerification.mock.calls[0]?.[0]).toMatchObject({ action: 'pending' })
+    expect(desktop.zcodeClaimVerification.mock.calls[1]?.[0]).toMatchObject({
       action: 'poll',
       provider: 'raccoon',
       accountId: 'r1',
@@ -679,7 +681,7 @@ describe('Issue #930：实时通知、列表详情超时收敛与空闲零轮询
     })
 
     await vi.advanceTimersByTimeAsync(60_000)
-    expect(desktop.zcodeClaimVerification).toHaveBeenCalledTimes(1)
+    expect(desktop.zcodeClaimVerification).toHaveBeenCalledTimes(2)
     delete (window as unknown as { wbAliyunCaptcha?: unknown }).wbAliyunCaptcha
   })
 })

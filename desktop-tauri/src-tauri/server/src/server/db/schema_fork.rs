@@ -55,14 +55,16 @@ CREATE INDEX IF NOT EXISTS idx_travel_records_provider ON travel_records(provide
 /// 解除时删行、启动时读回未过期的行」这层持久化，`hits` 允许落后。
 pub(crate) const ROUTE_STICKY: &str = "
 CREATE TABLE IF NOT EXISTS route_sticky (
-  id         TEXT PRIMARY KEY,
-  account_id TEXT NOT NULL DEFAULT '',
-  model      TEXT NOT NULL DEFAULT '',
-  source     TEXT NOT NULL DEFAULT '',
-  created_at INTEGER NOT NULL DEFAULT 0,
-  last_seen  INTEGER NOT NULL DEFAULT 0,
-  ttl_ms     INTEGER NOT NULL DEFAULT 0,
-  hits       INTEGER NOT NULL DEFAULT 0
+  id           TEXT PRIMARY KEY,
+  account_id   TEXT NOT NULL DEFAULT '',
+  model        TEXT NOT NULL DEFAULT '',
+  source       TEXT NOT NULL DEFAULT '',
+  created_at   INTEGER NOT NULL DEFAULT 0,
+  last_seen    INTEGER NOT NULL DEFAULT 0,
+  ttl_ms       INTEGER NOT NULL DEFAULT 0,
+  hits         INTEGER NOT NULL DEFAULT 0,
+  api_key_id   TEXT,
+  api_key_name TEXT
 );
 ";
 
@@ -136,7 +138,10 @@ fn install(conn: &Connection) -> rusqlite::Result<()> {
     // 当天合计（报表只走聚合表、寿命与明细无关，所以聚合行上也要有落点）。
     ensure_column(conn, "request_daily", "credits", "REAL NOT NULL DEFAULT 0")?;
     conn.execute_batch(TRAVEL_RECORDS)?;
-    conn.execute_batch(ROUTE_STICKY)
+    conn.execute_batch(ROUTE_STICKY)?;
+    // 老库的 route_sticky 建表早于 apiKey 元数据：缺列就补。
+    ensure_column(conn, "route_sticky", "api_key_id", "TEXT")?;
+    ensure_column(conn, "route_sticky", "api_key_name", "TEXT")
 }
 
 /// 列是否存在。

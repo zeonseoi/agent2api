@@ -114,11 +114,10 @@ function RecordCell({ row, column }: { row: RecordRow; column: RecordColumn & { 
       </>
       break
     case 'outcome': {
-      const view = OUTCOME_VIEW[row.outcome ?? '']
+      // 行徽章按来源把共用的 `failed` 再分成「签到失败 / 猫猫旅行失败」，见 `outcomeView`
+      const view = outcomeView(row)
       content = <>
-        {view
-          ? <Badge variant={view.variant} shape="tag">{view.label}</Badge>
-          : <Badge variant="outline" shape="tag">{row.outcome || '—'}</Badge>}
+        <Badge variant={view.variant} shape="tag">{view.label}</Badge>
         {row.keptActive ? <Badge variant="outline" shape="tag">保活</Badge> : null}
       </>
       break
