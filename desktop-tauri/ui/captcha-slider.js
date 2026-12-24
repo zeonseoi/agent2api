@@ -177,6 +177,13 @@
       await sleep(step.dt);
     }
     if (signal?.aborted) throw new DOMException('已取消', 'AbortError');
+    // 轨迹可能以回弹结束、停在离终点不到 1px 的位置；SDK 只在收到「确实到最右」
+    // 的移动时才发起校验，靠 pointerup 的坐标不算数 —— 必须补一帧精确终点。
+    const endY = startY + rnd(-0.4, 0.4);
+    fire(handle, 'move', startX + distance, endY);
+    fire(document, 'move', startX + distance, endY);
+    await sleep(rnd(35, 80));
+    if (signal?.aborted) throw new DOMException('已取消', 'AbortError');
     fire(handle, 'up', startX + distance, startY);
     fire(document, 'up', startX + distance, startY);
   }
@@ -188,54 +195,67 @@
   //             弹窗里没有 canvas/img，只有一条轨道和一个手柄，位移固定为
   //             轨道宽 − 手柄宽。此前只认 puzzle，导致这种滑块 partsOf 返回
   //             null、一次都没拖，验证串始终是无效的无痕令牌。
-  function partsOf(popup) {
-    const nodes = [...popup.querySelectorAll('canvas, img')]
-      .map(node => ({ node, rect: node.getBoundingClientRect() }))
-      .filter(item => item.rect.width > 40 && item.rect.height > 20);
-    if (nodes.length) {
-      const background = nodes.sort((a, b) => b.rect.width - a.rect.width)[0];
-      if (!background || !pixels(background.node)) return null;
-      const piece = nodes.find(item => item !== background
-        && item.rect.width < background.rect.width * 0.5
-        && item.rect.width > 20
-        && item.rect.top < background.rect.top + background.rect.height * 0.6);
-      // 滑块把手：宽 24~80、高 24~56，落在弹窗下半部分的可点元素。
-      let handle = null;
-      let best = 0;
-      for (const node of popup.querySelectorAll('div, span, button, [role="button"]')) {
-        const rect = node.getBoundingClientRect();
-        if (rect.width < 24 || rect.width > 80 || rect.height < 24 || rect.height > 56) continue;
-        if (rect.top < background.rect.top + background.rect.height * 0.5) continue;
-        const style = window.getComputedStyle(node);
-        let score = 0;
-        if (style.cursor === 'pointer' || style.cursor === 'grab' || style.cursor === 'ew-resize') score += 3;
-        if (style.position === 'absolute') score += 2;
-        if (style.backgroundImage !== 'none' || style.backgroundColor !== 'rgba(0, 0, 0, 0)') score += 1;
-        if (node.getAttribute('role') === 'button') score += 2;
-        if (score > best) { best = score; handle = node; }
-      }
-      if (!handle) return null;
-      return {
-        kind: 'puzzle',
-        background: pixels(background.node),
-        piece: piece ? pixels(piece.node) : null,
-        pieceLeft: piece ? piece.rect.left - background.rect.left : 0,
-        handle,
-      };
-    }
+  function slideParts(popup) {
     // 无拼图：「拖到最右」型滑块。按 id 后缀找手柄与轨道，避开易变的类名。
     const handle = popup.querySelector('[id$="sliding-slider"]');
     if (!handle) return null;
     const track = popup.querySelector('[id$="sliding-body"]') || handle.parentElement;
+    if (!track) return null;
     const hr = handle.getBoundingClientRect();
-    const tr = track ? track.getBoundingClientRect() : null;
-    if (!tr || !(tr.width > hr.width + 10)) return null;
-    return { kind: 'slide', handle, distance: tr.width - hr.width };
+    const tr = track.getBoundingClientRect();
+    // 弹窗刚插入 DOM / 仍在隐藏态时手柄是 0×0，轨道宽却可能已布局出来；
+    // 此时算出的位移是错的（拖一个不可见手柄），必须等真正可见后再拖。
+    if (!(hr.width >= 20 && hr.height >= 20)) return null;
+    if (!(tr.width > hr.width + 10 && tr.height > 10)) return null;
+    const offset = hr.left - tr.left;
+    const max = tr.width - hr.width;
+    // 按手柄当前位置算「还差多少到右端」：已在右端时为 0，不会重复拖动同一题。
+    const distance = clamp(max - offset, 0, max);
+    return { kind: 'slide', handle, track, distance, offset, span: max };
+  }
+
+  function partsOf(popup) {
+    const slide = slideParts(popup);
+    if (slide) return slide;
+    const nodes = [...popup.querySelectorAll('canvas, img')]
+      .map(node => ({ node, rect: node.getBoundingClientRect() }))
+      .filter(item => item.rect.width > 40 && item.rect.height > 20);
+    if (!nodes.length) return null;
+    const background = nodes.sort((a, b) => b.rect.width - a.rect.width)[0];
+    if (!background || !pixels(background.node)) return null;
+    const piece = nodes.find(item => item !== background
+      && item.rect.width < background.rect.width * 0.5
+      && item.rect.width > 20
+      && item.rect.top < background.rect.top + background.rect.height * 0.6);
+    // 滑块把手：宽 24~80、高 24~56，落在弹窗下半部分的可点元素。
+    let handle = null;
+    let best = 0;
+    for (const node of popup.querySelectorAll('div, span, button, [role="button"]')) {
+      const rect = node.getBoundingClientRect();
+      if (rect.width < 24 || rect.width > 80 || rect.height < 24 || rect.height > 56) continue;
+      if (rect.top < background.rect.top + background.rect.height * 0.5) continue;
+      const style = window.getComputedStyle(node);
+      let score = 0;
+      if (style.cursor === 'pointer' || style.cursor === 'grab' || style.cursor === 'ew-resize') score += 3;
+      if (style.position === 'absolute') score += 2;
+      if (style.backgroundImage !== 'none' || style.backgroundColor !== 'rgba(0, 0, 0, 0)') score += 1;
+      if (node.getAttribute('role') === 'button') score += 2;
+      if (score > best) { best = score; handle = node; }
+    }
+    if (!handle) return null;
+    return {
+      kind: 'puzzle',
+      background: pixels(background.node),
+      piece: piece ? pixels(piece.node) : null,
+      pieceLeft: piece ? piece.rect.left - background.rect.left : 0,
+      handle,
+    };
   }
 
   /** 把弹窗整体挪到屏幕外：仍在渲染（能截图、能算坐标），但用户看不到。 */
   function offscreen(node) {
     if (!node || !node.style) return;
+    if (node.style.getPropertyValue('left') === '-30000px' && node.style.getPropertyPriority('left') === 'important') return;
     const set = (name, value) => node.style.setProperty(name, value, 'important');
     set('position', 'fixed');
     set('left', '-30000px');
@@ -243,6 +263,10 @@
     set('opacity', '0');
     set('pointer-events', 'none');
     set('z-index', '-1');
+    // 弹窗自带的进场动画会过渡 left，动画期间 getBoundingClientRect 一直变，
+    // 手柄起止位置和位移都会算歪；移到屏外时直接停掉过渡/动画。
+    set('transition', 'none');
+    set('animation', 'none');
   }
 
   /**
@@ -282,8 +306,10 @@
    * 实例初始化时各调一次本函数；流程已结束时立刻退出，避免空等占住求解锁。
    */
   let dragging = false;
-  // 最近一次拖动的手柄与起止横坐标：用于识别「SDK 复用同一弹窗发起新一次挑战」
+  // 最近一次拖动的手柄与相对弹窗的位置：用于识别「SDK 复用同一弹窗发起新一次挑战」
   // （手柄被重置回起点），此时要清零重试计数，否则第二关会被 maxSolves 挡住。
+  // 只有确认真正拖动了手柄（moved）才参与复位判断：SDK 正在校验或忽略重复拖动时
+  // 手柄停在原地，不能误判成新一题而无限重拖。
   let lastDrag = null;
   async function solveShown(options = {}) {
     // 并发调用（首轮无痕与二次挑战可能前后脚触发）只让第一次真正拖，
@@ -312,10 +338,18 @@
         ? parts.distance
         : offsetOf(parts.background, parts.piece, parts.pieceLeft);
       if (!(distance > tolerance) || !Number.isFinite(distance)) return false;
-      const rect = parts.handle.getBoundingClientRect();
-      const startLeft = rect.left;
+      // 记录相对弹窗的起点与位移：弹窗整体从屏幕内移到屏外时，绝对坐标会跟着
+      // 过渡动画变化，只有相对弹窗的位置不变，复位判断才可靠。
+      const startOffset = parts.handle.getBoundingClientRect().left - popup.getBoundingClientRect().left;
       await drag(parts.handle, distance, signal);
-      lastDrag = { popup, handle: parts.handle, startLeft, endLeft: startLeft + distance };
+      const afterOffset = parts.handle.getBoundingClientRect().left - popup.getBoundingClientRect().left;
+      lastDrag = {
+        popup,
+        handle: parts.handle,
+        startOffset,
+        span: distance,
+        moved: afterOffset > startOffset + distance * 0.5,
+      };
       return true;
     } finally {
       dragging = false;
@@ -340,13 +374,26 @@
       // 窗口期里它重新挡住页面（置零是幂等的，成本可忽略）。
       hideMask();
       const node = document.getElementById('aliyunCaptcha-window-popup');
-      if (!node) { count = 0; popup = null; await sleep(pollMs); continue; }
-      if (node !== popup) { count = 0; popup = node; }        // 弹窗重建 = 新一轮挑战
-      if (lastDrag && lastDrag.popup === node && lastDrag.handle.isConnected) {
-        const left = lastDrag.handle.getBoundingClientRect().left;
-        const span = lastDrag.endLeft - lastDrag.startLeft;
-        // 手柄回到起点附近，说明 SDK 重置了本题，应重新允许拖动。
-        if (span > 10 && left < lastDrag.startLeft + span * 0.5) { count = 0; lastDrag = null; }
+      if (!node) { count = 0; popup = null; lastDrag = null; await sleep(pollMs); continue; }
+      if (node !== popup) { count = 0; popup = node; lastDrag = null; }        // 弹窗重建 = 新一轮挑战
+      if (lastDrag && lastDrag.popup === node) {
+        const handle = node.querySelector('[id$="sliding-slider"]');
+        if (!lastDrag.handle.isConnected || (handle && handle !== lastDrag.handle)) {
+          // SDK 换了新手柄 = 同一弹窗内开始了新一题。
+          count = 0; lastDrag = null;
+        } else if (lastDrag.handle.isConnected) {
+          const offset = lastDrag.handle.getBoundingClientRect().left - node.getBoundingClientRect().left;
+          // 只有上一次确实拖动了手柄、且手柄又回到起点附近，才认定 SDK 重置了本题。
+          // 手柄停在右端（等待校验/已通过）或停在原地（SDK 忽略）都不清零计数，
+          // 避免同一题被反复拖动。
+          if (lastDrag.moved && lastDrag.span > 10 && offset < lastDrag.startOffset + lastDrag.span * 0.5) {
+            count = 0; lastDrag = null;
+          } else if (lastDrag.moved) {
+            // 手柄已在右端：等 SDK 校验结果或重置，不要重复调用求解。
+            await sleep(pollMs);
+            continue;
+          }
+        }
       }
       if (count >= maxSolves) { await sleep(pollMs); continue; }
       const dragged = await solveShown({ signal, alive, waitMs: 6000 });
