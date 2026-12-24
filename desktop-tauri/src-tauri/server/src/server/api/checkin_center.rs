@@ -392,6 +392,7 @@ fn build_center(state: &ServerState, summary_only: bool) -> Value {
             })
         })
         .collect();
+
     let campaign_rows: Vec<Value> = accounts.iter().filter(|account| {
         metadata.campaign_providers.contains(&account_text(account, "provider"))
     }).map(|account| json!({
