@@ -71,10 +71,15 @@ pub(crate) mod usage_policy;
 pub(crate) mod wasm;
 pub use registry::dynamic_login;
 pub use wasm::owns as is_wasm_provider;
+pub use wasm::webview_capture::{
+    parse_runtime_rule as parse_webview_capture_rule,
+    CaptureRule as WebviewCaptureRule,
+};
 pub use wasm::desktop_launch::local as desktop_launch_local;
 pub use wasm::antigravity_acp::{
     run_mcp_stdio_bridge as run_antigravity_mcp_bridge,
     run_tool_gate as run_antigravity_tool_gate,
+    should_run_mcp_stdio_bridge as should_run_antigravity_mcp_bridge,
     INTERNAL_BRIDGE_ARG as ANTIGRAVITY_MCP_BRIDGE_ARG,
     INTERNAL_TOOL_GATE_ARG as ANTIGRAVITY_TOOL_GATE_ARG,
 };
@@ -986,6 +991,6 @@ pub fn supports_remote_desktop_credentials_snapshot(provider: &str) -> bool {
 /// 读取当前桌面端机器上指定提供商的一次性客户端登录快照文本，供远端模式提交给远端网关。
 pub fn read_remote_desktop_credentials_snapshot(
     provider: &str,
-) -> Result<(String, &'static str), String> {
+) -> Result<(String, String), String> {
     wasm::desktop_credentials::read_remote_snapshot(provider).map_err(|error| error.message)
 }

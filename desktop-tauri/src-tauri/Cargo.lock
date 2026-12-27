@@ -64,7 +64,6 @@ dependencies = [
 [[package]]
 name = "agent2api-provider-protocol"
 version = "0.2.1"
-source = "git+https://github.com/zeonseoi/Agent2Providers?tag=v3.4.0%2Bfork.1#3d9b1c1f8afca8c85af19b3551ddfee8333c4729"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -74,7 +73,7 @@ dependencies = [
 
 [[package]]
 name = "agent2api-server"
-version = "3.7.5"
+version = "3.7.7"
 dependencies = [
  "aead-stream",
  "aes",
@@ -7937,7 +7936,7 @@ dependencies = [
 
 [[package]]
 name = "workbuddy-proxy-desktop"
-version = "3.7.5"
+version = "3.7.7"
 dependencies = [
  "aes",
  "aes-gcm",

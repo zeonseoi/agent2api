@@ -40,6 +40,7 @@
 //! 是编排职责（架构文档 §4.3）。
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use serde_json::{json, Value};
 
@@ -496,6 +497,18 @@ fn select_target_account_sync(
             "所有账号均已禁用，无账号可转发：请在账号页启用至少一个账号",
         ).with_route_snapshot(decision.clone()));
     }
+    if pinned.is_none()
+        && enabled
+            .iter()
+            .all(|account| matches!(account.get("needsRelogin"), Some(Value::Bool(true))))
+    {
+        return Err(GatewayError::with_status(
+            401,
+            "所有启用中的账号登录凭证均已失效，需要重新登录：请在账号页重新登录至少一个账号",
+        )
+        .with_code("relogin_required")
+        .with_route_snapshot(decision.clone()));
+    }
 
     let busy = super::account_admission::inspect_busy(
         &candidates,
@@ -523,7 +536,12 @@ fn select_target_account_sync(
             .with_code("image_account_unavailable").with_route_snapshot(decision.clone()));
     }
     if pinned.is_none() {
-        let earliest = enabled.iter().map(|account| routing::rate_limit_reset_at(account, keys, now)).filter(|at| *at > now).min();
+        let earliest = enabled
+            .iter()
+            .filter(|account| !matches!(account.get("needsRelogin"), Some(Value::Bool(true))))
+            .map(|account| routing::rate_limit_reset_at(account, keys, now))
+            .filter(|at| *at > now)
+            .min();
         if let Some(at) = earliest {
             return Err(GatewayError::with_status(429, format!("当前路由对象处于冷却期，最早 {} 恢复；未提前重发", errors::format_reset_at_text(at)))
                 .with_code("routing_cooldown").with_retry_after_seconds(at.saturating_sub(now).max(0) as u64 / 1000 + 1)
@@ -537,6 +555,11 @@ fn select_target_account_sync(
         let Some(id) = routing::account_id(account) else {
             continue;
         };
+        if pinned.is_none()
+            && matches!(account.get("needsRelogin"), Some(Value::Bool(true)))
+        {
+            continue;
+        }
         if tried_ids.iter().any(|tried| tried == &crate::server::core::routing_groups::attempt_key(account)) {
             continue;
         }
@@ -610,9 +633,42 @@ fn select_target_account_sync(
 }
 
 /// 并发请求的一轮实时选路快照。
+/// 候选列表只持有规划阶段已有的账号字段和共享决策；不预取会话或轮换代理。
+/// 只有真正准备发车的候选，才读取当前凭证状态并生成独立 RouteTarget。
+pub(super) struct ParallelCandidate {
+    pub account: Value,
+    pub account_id: String,
+    pub provider: String,
+    pub attempt_key: String,
+    decision: Arc<Value>,
+}
+
+impl ParallelCandidate {
+    pub(super) fn new(account: Value, account_id: String, decision: Arc<Value>) -> Self {
+        let provider = provider_of(&account).to_string();
+        let attempt_key = crate::server::core::routing_groups::attempt_key(&account);
+        Self { account, account_id, provider, attempt_key, decision }
+    }
+
+    pub(super) fn materialize(&self, service: &UpstreamService) -> Option<RouteTarget> {
+        // 账号可能在规划之后被删除或清空凭证；保留原来 get_session_by_id
+        // 的校验，不允许使用过期快照直接发车。仅这里才消耗代理轮换游标。
+        let session = crate::server::core::blocking::in_place(|| {
+            service.store.get_session_by_id(&self.account_id)
+        })?;
+        Some(with_proxy_notice(
+            self.account.clone(),
+            session.proxy,
+            session.proxy_error,
+            self.account_id.clone(),
+            Some(self.decision.as_ref().clone()),
+        ))
+    }
+}
+
 pub(super) struct ParallelCandidatesPlan {
-    /// 按当前路由排序（临期积分/余额/轮询/粘滞/冷却/熔断）排好的可用候选列表。
-    pub candidates: Vec<RouteTarget>,
+    /// 按当前路由排序（临期积分/余额/轮询/粘滞/冷却/熔断）排好的候选快照。
+    pub candidates: Vec<ParallelCandidate>,
     /// 排在第 1 位的候选是否命中当前会话的健康粘滞绑定。
     pub sticky_first: bool,
     /// 完整路由决策快照（写入请求日志供回放查看）。
@@ -772,27 +828,15 @@ fn plan_parallel_candidates_sync(
         }
     }
 
-    let mut targets = Vec::new();
-    for entry in &plan.ordered {
-        if entry.state == "concurrency" || entry.state == "rate-limit" {
-            continue;
-        }
-        if let Some(picked_session) = service.store.get_session_by_id(&entry.id) {
-            let mut single_decision = decision.clone();
-            single_decision["picked"] = Value::String(entry.id.clone());
-            single_decision["pickedCandidate"] =
-                Value::String(crate::server::core::routing_groups::attempt_key(&entry.account));
-            targets.push(with_proxy_notice(
-                entry.account.clone(),
-                picked_session.proxy,
-                picked_session.proxy_error,
-                entry.id.clone(),
-                Some(single_decision),
-            ));
-        }
-    }
+    // plan_route 已根据快照排除无凭证账号；这里只移动既有字段，
+    // 不对数千个候选逐条读库、构造会话和复制完整决策。
+    let shared_decision = Arc::new(decision.clone());
+    let candidates = plan.ordered.into_iter()
+        .filter(|entry| entry.state != "concurrency" && entry.state != "rate-limit")
+        .map(|entry| ParallelCandidate::new(entry.account, entry.id, shared_decision.clone()))
+        .collect();
     ParallelCandidatesPlan {
-        candidates: targets,
+        candidates,
         sticky_first,
         decision,
     }
@@ -1020,7 +1064,10 @@ pub(super) fn earliest_limit_reset_at(
     let now = logging::now_ms();
     let accounts: Vec<Value> = scoped_accounts(service, providers, keys.request_model(), None, None)
         .into_iter()
-        .filter(|account| !matches!(account.get("enabled"), Some(Value::Bool(false))))
+        .filter(|account| {
+            !matches!(account.get("enabled"), Some(Value::Bool(false)))
+                && !matches!(account.get("needsRelogin"), Some(Value::Bool(true)))
+        })
         .collect();
     earliest_limit_reset_at_in(&accounts, keys, now)
 }

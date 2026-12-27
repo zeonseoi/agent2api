@@ -24,6 +24,7 @@ export type PackSummary = {
   supportState?: 'supported' | 'legacy_unsupported'
   requiredVersion?: string | null
   updateRequired?: boolean
+  upgradeAppRequired?: boolean
   compatibilityError?: string | null
   unavailableReason?: string | null
   enabled: boolean
@@ -77,6 +78,13 @@ export type StorePlugin = {
   repository?: string | null
   origins?: string[]
   requires?: string[]
+  abi?: number | null
+  minAppVersion?: string | null
+  hostCompatible?: boolean
+  upgradeAppRequired?: boolean
+  missingCapabilities?: string[]
+  compatibilityReason?: string | null
+  latestIncompatibleVersion?: string | null
   verified?: boolean
   sourceKind?: 'official' | 'community_wasm' | 'custom_source'
   sourceId?: string | null
@@ -203,6 +211,12 @@ export type PluginUpdate = {
   reason: string | null
   error: boolean
   catalogError?: boolean
+  hostCompatible?: boolean
+  upgradeAppRequired?: boolean
+  missingCapabilities?: string[]
+  minAppVersion?: string | null
+  compatibilityReason?: string | null
+  latestIncompatibleVersion?: string | null
   sourceKind?: 'official' | 'community_wasm' | 'custom_source'
   sourceId?: string | null
   repository?: string | null
@@ -278,7 +292,10 @@ export type ScriptPackage = ScriptCatalogInfo & {
   version: string
   icon?: string | null
   source?: { kind: 'github'; repository: string; ref: string; commit: string; sha256: string }
-    | { kind: 'magpie'; file: string; integrity: string } | { kind: 'local'; path: string } | null
+    | { kind: 'magpie'; file: string; integrity: string }
+    | { kind: 'local'; path: string }
+    | { kind: 'uploaded'; filename: string; sha256: string }
+    | null
   enabled: boolean
   installedAt: number
   error?: string | null
@@ -419,6 +436,7 @@ export type PluginsPayload = {
   capacity?: import('./runtime-capacity').CapacitySnapshot
   supportsPackPreview?: boolean
   maxPackBytes?: number
+  maxScriptPackBytes?: number
   accountCounts?: Record<string, number>
   hiddenAccounts?: HiddenAccountsSummary
   startup?: PluginStartupSnapshot

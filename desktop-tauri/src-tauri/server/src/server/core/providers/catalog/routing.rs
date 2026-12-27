@@ -387,6 +387,7 @@ pub fn default_model_catalog() -> Vec<Value> {
                 && !super::super::images::model_is_image(&entry)
                 && !super::super::embeddings::model_is_embedding(&entry)
                 && !super::super::speech::model_is_speech(&entry)
+                && !super::super::transcription::model_is_transcription(&entry)
                 && !super::super::rerank::model_is_rerank(&entry)
                 && !super::super::decisions::model_is_decision(&entry)
                 && rules.default_enabled(&provider, &id)
@@ -430,6 +431,7 @@ impl ChatRoutingIndex {
                     if super::super::images::model_is_image(entry)
                         || super::super::embeddings::model_is_embedding(entry)
                         || super::super::speech::model_is_speech(entry)
+                        || super::super::transcription::model_is_transcription(entry)
                         || super::super::rerank::model_is_rerank(entry)
                         || super::super::decisions::model_is_decision(entry)
                     {
@@ -517,6 +519,7 @@ impl ChatRoutingIndex {
                     || protocol == custom_providers::PROTOCOL_EMBEDDINGS
                     || protocol == custom_providers::PROTOCOL_RERANK
                     || custom_providers::is_speech_protocol(&protocol)
+                    || custom_providers::is_transcription_protocol(&protocol)
                     || super::super::decisions::is_decision_protocol(&protocol)
                 {
                     continue;
