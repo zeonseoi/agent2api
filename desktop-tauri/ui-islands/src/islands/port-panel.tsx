@@ -334,6 +334,9 @@ async function sync(options?: { force?: boolean }): Promise<void> {
       && status?.ready === false
       && !status?.failure
       && status?.phase === 'ready'
+      // 看门狗已确认无响应时必须发布状态，否则侧栏会一直停在「运行中」，
+      // 「网关无响应」与「重启程序」按钮永远出不来。
+      && status?.unresponsive !== true
     if (transientRemoteOffline || transientLocalMiss) {
       window.dispatchEvent(new CustomEvent('wb:backend-status', { detail: status }))
       return
