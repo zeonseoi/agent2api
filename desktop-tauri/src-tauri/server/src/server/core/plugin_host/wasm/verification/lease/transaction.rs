@@ -68,6 +68,38 @@ fn valid_state(value: &Value, now: i64) -> Result<(), proto::WireError> {
     Ok(())
 }
 
+fn valid_captcha_id(value: &Value) -> bool {
+    value.as_str().is_some_and(|id| !id.is_empty() && id.len() <= 128
+        && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-'))
+}
+
+/// 领取验证任务 `config` 的结构校验：阿里云 V2/V3（prefix/sceneId/region）与极验 V4（captchaId）二选一。
+fn config_valid(entry: &Entry, config: &Value) -> bool {
+    let Some(fields) = config.as_object() else { return false };
+    if config["enabled"] != true || config["provider"] != entry.binding.provider
+        || config["accountId"] != entry.binding.account || config["configId"] != entry.config {
+        return false;
+    }
+    match config["engine"].as_str() {
+        Some("aliyun") => {
+            let has_protocol = fields.contains_key("protocol");
+            let expected_len = if has_protocol { 10 } else { 9 };
+            fields.len() == expected_len
+                && fields.keys().all(|key| ["enabled", "engine", "provider", "accountId", "configId",
+                    "prefix", "sceneId", "region", "skipModelRequest", "protocol"].contains(&key.as_str()))
+                && config["skipModelRequest"].is_boolean()
+                && (!has_protocol || matches!(config["protocol"].as_str(), Some("v2" | "v3")))
+        }
+        Some("geetest4") => {
+            fields.len() == 6
+                && fields.keys().all(|key| ["enabled", "engine", "provider", "accountId", "configId", "captchaId"]
+                    .contains(&key.as_str()))
+                && valid_captcha_id(&config["captchaId"])
+        }
+        _ => false,
+    }
+}
+
 fn meta(entry: &Entry, id: &str, request: &Value) -> Result<Value, proto::WireError> {
     if request.as_object().is_none_or(|fields| fields.len() != 10 || fields.keys().any(|key|
         !["requestId", "provider", "accountId", "planId", "planName", "configId", "config", "expiresAt", "clientId", "reply"].contains(&key.as_str())))
@@ -77,16 +109,10 @@ fn meta(entry: &Entry, id: &str, request: &Value) -> Result<Value, proto::WireEr
     }
     if request["planName"].as_str().is_none_or(|name| name.len() > 512 || name.chars().any(char::is_control)) { return Err(denied()); }
     let config = &request["config"];
-    let has_protocol = config.get("protocol").is_some();
-    let expected_len = if has_protocol { 10 } else { 9 };
-    if config.as_object().is_none_or(|fields| fields.len() != expected_len || fields.keys().any(|key|
-        !["enabled", "engine", "provider", "accountId", "configId", "prefix", "sceneId", "region", "skipModelRequest", "protocol"].contains(&key.as_str())))
-        || config["enabled"] != true || config["engine"] != "aliyun" || config["provider"] != entry.binding.provider
-        || config["accountId"] != entry.binding.account || config["configId"] != entry.config || !config["skipModelRequest"].is_boolean()
-        || has_protocol && !matches!(config["protocol"].as_str(), Some("v2" | "v3")) {
-        return Err(denied());
+    if !config_valid(entry, config) { return Err(denied()); }
+    if config["engine"] == "aliyun" {
+        for key in ["prefix", "sceneId", "region"] { text(config, key, 256)?; }
     }
-    for key in ["prefix", "sceneId", "region"] { text(config, key, 256)?; }
     let mut result = request.clone();
     result.as_object_mut().ok_or_else(denied)?.remove("clientId");
     result.as_object_mut().ok_or_else(denied)?.remove("reply");
@@ -232,4 +258,85 @@ pub(super) fn prepare(leases: &Registry, context: &Context, namespace: &str, key
     let mut value = next.clone();
     if !verified { value["request"] = Value::Null; }
     Ok(Transition { value: Some(value), change: Change::Submit(id.clone(), !verified) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn entry() -> Entry {
+        Entry {
+            owner: Weak::new(),
+            owner_id: 1,
+            binding: Binding {
+                provider: "loomy".to_string(),
+                account: "acct-1".to_string(),
+                identity: "acct-1".to_string(),
+                raw_identity: json!("acct-1"),
+                credential: [0u8; 32],
+            },
+            slot: Slot { conversation: "loomy-daily-checkin".to_string(), key: "claim-verification".to_string(), schema: 1 },
+            namespace: "ns".to_string(),
+            plan: "loomy_daily_checkin:2026-12-29".to_string(),
+            config: "config-hash".to_string(),
+            deadline: Instant::now() + Duration::from_secs(30),
+            expires: 1_798_520_000_000,
+            client: None,
+            manual: None,
+            phase: Phase::Waiting,
+            meta: None,
+            end: CancellationToken::new(),
+        }
+    }
+
+    fn request(config: Value) -> Value {
+        json!({
+            "requestId": "vclaim-1",
+            "provider": "loomy",
+            "accountId": "acct-1",
+            "planId": "loomy_daily_checkin:2026-12-29",
+            "planName": "Loomy 每日签到积分",
+            "configId": "config-hash",
+            "config": config,
+            "expiresAt": 1_798_520_000_000i64,
+            "clientId": null,
+            "reply": null
+        })
+    }
+
+    #[test]
+    fn meta_accepts_aliyun_and_geetest4_claim_configs() {
+        let entry = entry();
+        let aliyun = json!({
+            "enabled": true, "engine": "aliyun", "provider": "loomy", "accountId": "acct-1",
+            "configId": "config-hash", "prefix": "pre", "sceneId": "scene", "region": "cn",
+            "skipModelRequest": false
+        });
+        let metadata = meta(&entry, "vclaim-1", &request(aliyun)).expect("阿里云配置应通过");
+        assert_eq!(metadata["config"]["engine"], "aliyun");
+
+        let geetest = json!({
+            "enabled": true, "engine": "geetest4", "provider": "loomy", "accountId": "acct-1",
+            "configId": "config-hash", "captchaId": "e413ccd653dcac337756536bc4d32413"
+        });
+        let metadata = meta(&entry, "vclaim-1", &request(geetest)).expect("极验 V4 配置应通过");
+        assert_eq!(metadata["config"]["captchaId"], "e413ccd653dcac337756536bc4d32413");
+        assert!(metadata.get("clientId").is_none());
+        assert!(metadata.get("reply").is_none());
+    }
+
+    #[test]
+    fn meta_rejects_invalid_geetest4_and_mismatched_config() {
+        let entry = entry();
+        for config in [
+            json!({ "enabled": true, "engine": "geetest4", "provider": "loomy", "accountId": "acct-1", "configId": "config-hash", "captchaId": "bad/id" }),
+            json!({ "enabled": true, "engine": "geetest4", "provider": "loomy", "accountId": "acct-1", "configId": "config-hash" }),
+            json!({ "enabled": true, "engine": "geetest4", "provider": "loomy", "accountId": "acct-1", "configId": "other", "captchaId": "e413ccd653dcac337756536bc4d32413" }),
+            json!({ "enabled": true, "engine": "geetest4", "provider": "loomy", "accountId": "acct-1", "configId": "config-hash", "captchaId": "e413ccd653dcac337756536bc4d32413", "prefix": "x" }),
+            json!({ "enabled": true, "engine": "aliyun", "provider": "loomy", "accountId": "acct-1", "configId": "config-hash", "prefix": "", "sceneId": "scene", "region": "cn", "skipModelRequest": false }),
+        ] {
+            assert!(meta(&entry, "vclaim-1", &request(config.clone())).is_err(), "应拒绝非法配置: {config}");
+        }
+    }
 }
