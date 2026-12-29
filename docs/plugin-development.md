@@ -222,7 +222,7 @@ Agent2API 通过三类独立沙箱插件扩展网关能力。所有插件均与�
 ### 2026-12（3.6.6 之后）：全面开放提供商宿主能力，定时任务插件新增交互式人机验证通道
 
 - **变更内容**：
-  - **提供商插件（WASM）**：向第三方全面开放入站对话图片资源通道（`resources.inbound-images.v1`）、通用二维码登录（离线文本 / 内联图片 / 白名单 URL）、登录与短信阿里云人机验证（V2/V3）及自定义 Alicom4（`login.captcha.aliyun.v1`、`login.captcha.alicom4.v1`、`login.sms.alicom4.v1`）、账号/模型请求人机验证令牌池（`verification.account.v1`）以及受控自定义本机 OAuth 回调端口（`managed_login.custom_loopback_profiles`）；同时正式公开此前已开放的签到验证（`verification.claim.v1`）、短信/设备码/回调登录、插件周期任务（`tasks.v1`）、按账号动态源（`http.account-origin.v1`）与客户端切号（`desktop.launch.v1`）能力说明。
+  - **提供商插件（WASM）**：向第三方全面开放入站对话图片资源通道（`resources.inbound-images.v1`）、通用二维码登录（离线文本 / 内联图片 / 白名单 URL）、登录与短信阿里云人机验证（V2/V3）及自定义 Alicom4（`login.captcha.aliyun.v1`、`login.captcha.alicom4.v1`、`login.sms.alicom4.v1`）、账号/模型请求人机验证令牌池（`verification.account.v1`）以及受控自定义本机 OAuth 回调端口（`managed_login.custom_loopback_profiles`）；同时正式公开此前已开放的签到验证（`verification.claim.v1`，现已扩展支持阿里云 V2/V3 与 `engine: "geetest4"` 极验 V4 领取验证）、短信/设备码/回调登录、插件周期任务（`tasks.v1`）、按账号动态源（`http.account-origin.v1`）与客户端切号（`desktop.launch.v1`）能力说明。
   - **定时任务插件（JS 沙箱）**：头部 `permissions` 新增可选布尔字段 `"captcha": true`（默认未声明则禁用，声明安装后用户可随时在插件卡片权限开关中关闭），沙箱新增 `await ctx.captcha.solve(options)` 交互式人机验证接口（支持阿里云 V2/V3、极验、Alicom4），桌面端、网页端、手机端均原生弹窗完成验证。
 - **生效版本**：主程序 `3.6.6` 之后的发布版本、更新后的 `agent2api-wasm-sdk` 与内置「Agent2API 插件制作」Skill（`1.0.7`）。
 - **兼容性与迁移**：

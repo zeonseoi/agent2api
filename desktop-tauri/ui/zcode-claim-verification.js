@@ -22,7 +22,12 @@
   const watcherWaiters = new Set();
   const handled = new Map();
   const t = (key, params) => window.wbI18n?.t?.(key, params) || key;
+  const CAPTCHA_ID_RE = /^[\w-]{1,128}$/;
+  const CONFIG_KEYS = ['engine', 'prefix', 'sceneId', 'region', 'protocol', 'captchaId'];
   const isZcode = provider => provider === 'zcode' || provider === 'zcode-intl';
+  const engineOf = config => config?.engine === 'geetest4' ? 'geetest4' : 'aliyun';
+  const captchaApiOf = config => engineOf(config) === 'geetest4' ? window.wbGeetest4Captcha : window.wbAliyunCaptcha;
+  const hasOpenDialog = () => Boolean(document.querySelector('[data-slot="dialog-content"][data-open], [data-slot="alert-dialog-content"][data-open], [data-slot="sheet-content"][data-open]'));
   const hasExactWatcher = accountId => {
     if (!accountId) return false;
     for (const watched of watchers.values()) if (watched.accountId === accountId) return true;
@@ -116,7 +121,7 @@
 
   function canVerify(task) {
     if (Date.now() < pausedUntil) return false;
-    const captcha = window.wbAliyunCaptcha;
+    const captcha = captchaApiOf(task?.config);
     if (!captcha || captcha.isBusy()) return false;
     // ── 无人值守的领取（定时签到 / 启动补签）：静默求解，不弹窗 ──────
     // `solveSilently` 在屏幕外把滑块拖完，既不需要页面可见，也不占用户注意力。
@@ -125,7 +130,7 @@
     // 交互式验证必须「人在场」：页面不可见就不接任务，别把滑块弹进托盘。
     // 旧版只判了 web 平台，桌面端最小化后照样会弹。
     if (document.visibilityState !== 'visible') return false;
-    return !document.querySelector('[data-slot="dialog-content"][data-open], [data-slot="alert-dialog-content"][data-open], [data-slot="sheet-content"][data-open]');
+    return !hasOpenDialog();
   }
 
   /**
@@ -140,22 +145,38 @@
    */
   function canPoll() {
     if (Date.now() < pausedUntil) return false;
-    const captcha = window.wbAliyunCaptcha;
-    if (!captcha || captcha.isBusy()) return false;
-    return canVerify() || typeof captcha.solveSilently === 'function';
+    const ready = captcha => {
+      if (!captcha || captcha.isBusy()) return false;
+      if (typeof captcha.solveSilently === 'function') return true;
+      return typeof captcha.requestToken === 'function'
+        && document.visibilityState === 'visible' && !hasOpenDialog();
+    };
+    return ready(window.wbAliyunCaptcha) || ready(window.wbGeetest4Captcha);
   }
 
   function bindingOf(config, accountId, provider) {
-    if (!config || typeof config !== 'object' || Array.isArray(config) || config.enabled !== true
-      || ![config.prefix, config.sceneId, config.region].every(text)) throw new Error('invalid_claim_config');
-    if (Object.prototype.hasOwnProperty.call(config, 'protocol') && config.protocol !== 'v2' && config.protocol !== 'v3') {
-      throw new Error('invalid_claim_config');
+    if (!config || typeof config !== 'object' || Array.isArray(config) || config.enabled !== true) throw new Error('invalid_claim_config');
+    const has = key => Object.prototype.hasOwnProperty.call(config, key);
+    const aliyunShape = () => {
+      if (![config.prefix, config.sceneId, config.region].every(text)) throw new Error('invalid_claim_config');
+      if (has('protocol') && config.protocol !== 'v2' && config.protocol !== 'v3') throw new Error('invalid_claim_config');
+    };
+    if (!['engine', 'provider', 'accountId', 'configId'].some(has)) {
+      aliyunShape();
+      return null;
     }
-    if (!['engine', 'provider', 'accountId', 'configId'].some(key => Object.prototype.hasOwnProperty.call(config, key))) return null;
-    if (config.engine !== 'aliyun' || config.provider !== provider || config.accountId !== accountId || !text(config.configId)) {
+    if (config.provider !== provider || config.accountId !== accountId || !text(config.configId)) {
       throw new Error('invalid_claim_binding');
     }
-    return Object.freeze({ provider, accountId, configId: config.configId });
+    if (config.engine === 'aliyun') {
+      aliyunShape();
+      return Object.freeze({ provider, accountId, configId: config.configId });
+    }
+    if (config.engine === 'geetest4') {
+      if (typeof config.captchaId !== 'string' || !CAPTCHA_ID_RE.test(config.captchaId)) throw new Error('invalid_claim_config');
+      return Object.freeze({ provider, accountId, configId: config.configId });
+    }
+    throw new Error('invalid_claim_config');
   }
 
   function taskOf(raw, account) {
@@ -347,7 +368,7 @@
             const next = taskOf(result.task, selected);
             if (next.task.requestId !== owned.task.requestId || next.task.planId !== owned.task.planId
               || next.binding?.configId !== owned.binding?.configId
-              || ['prefix', 'sceneId', 'region', 'protocol'].some(key => next.task.config[key] !== owned.task.config[key])) abort(owned, 'timeout');
+              || CONFIG_KEYS.some(key => next.task.config[key] !== owned.task.config[key])) abort(owned, 'timeout');
             else {
               owned.deadline = Math.min(owned.deadline, startedAt + next.task.remainingMs - 750);
               if (performance.now() >= owned.deadline) abort(owned, 'timeout');
@@ -448,7 +469,7 @@
         const official = await abortable(bridge.zcodeClaimCaptchaConfig(task.accountId), controller.signal);
         requireCurrent(flow);
         if (bindingOf(official, task.accountId, task.provider)
-          || ['prefix', 'sceneId', 'region'].some(key => official[key] !== task.config[key])) throw new Error('legacy_claim_changed');
+          || CONFIG_KEYS.slice(1, 4).some(key => official[key] !== task.config[key])) throw new Error('legacy_claim_changed');
         flow.validated = true;
       }
       // V2 业务回调：提交验证串；被业务退回时轮询新租约，交给 SDK 在同一实例内
@@ -488,7 +509,7 @@
             let nextCandidate = null;
             try { nextCandidate = taskOf(nextPoll.task, currentAcc); } catch { continue; }
             if (nextCandidate.task.planId !== flow.task.planId
-              || ['prefix', 'sceneId', 'region', 'protocol'].some(key => nextCandidate.task.config[key] !== flow.task.config[key])) {
+              || CONFIG_KEYS.some(key => nextCandidate.task.config[key] !== flow.task.config[key])) {
               continue;
             }
             const nextRem = Math.min(50000, nextCandidate.task.remainingMs) - (performance.now() - pollStarted);
@@ -511,25 +532,38 @@
         return { captchaResult: true, bizResult: true };
       };
       const silent = flow.task.manual === false;
-      const v2 = flow.task.config.protocol === 'v2';
-      const canSolve = typeof window.wbAliyunCaptcha?.solve === 'function';
-      if (silent && v2 && canSolve && typeof window.wbCaptchaSlider?.solveShown === 'function') {
-        // 无人值守 + V2：无痕优先；业务退回二次挑战时由求解器在屏幕外拖完滑块，
-        // 令牌仍由 SDK 真实签发。不能只产出一个无痕令牌 —— 那样上游会连拒 3 轮。
-        await abortable(window.wbAliyunCaptcha.solve(flow.task.config, v2Business, controller.signal,
-          { protocol: 'v2', silent: true, onPhase: phase }), controller.signal);
-      } else if (silent && typeof window.wbAliyunCaptcha?.solveSilently === 'function') {
-        // 其余静默场景（V3、或缺少求解器）：保持原行为，只产出一个令牌。
-        const token = await abortable(window.wbAliyunCaptcha.solveSilently(flow.task.config, controller.signal, {
-          protocol: v2 ? 'v2' : 'v3',
-          onPhase: phase,
-        }), controller.signal);
-        await submitVerifiedParam(token?.param);
-      } else if (v2 && canSolve) {
-        await abortable(window.wbAliyunCaptcha.solve(flow.task.config, v2Business, controller.signal, { protocol: 'v2', onPhase: phase }), controller.signal);
+      const engine = engineOf(flow.task.config);
+      if (engine === 'geetest4') {
+        const api = window.wbGeetest4Captcha;
+        if (!api) throw new Error('captcha_unavailable');
+        if (silent) {
+          const token = await abortable(api.solveSilently(flow.task.config, controller.signal, { onPhase: phase }), controller.signal);
+          await submitVerifiedParam(token?.param);
+        } else {
+          const token = await abortable(api.requestToken(flow.task.config, controller.signal, { onPhase: phase }), controller.signal);
+          await submitVerifiedParam(token?.param);
+        }
       } else {
-        const token = await abortable(window.wbAliyunCaptcha.requestToken(flow.task.config, controller.signal, { onPhase: phase }), controller.signal);
-        await submitVerifiedParam(token?.param);
+        const v2 = flow.task.config.protocol === 'v2';
+        const canSolve = typeof window.wbAliyunCaptcha?.solve === 'function';
+        if (silent && v2 && canSolve && typeof window.wbCaptchaSlider?.solveShown === 'function') {
+          // 无人值守 + V2：无痕优先；业务退回二次挑战时由求解器在屏幕外拖完滑块，
+          // 令牌仍由 SDK 真实签发。不能只产出一个无痕令牌 —— 那样上游会连拒 3 轮。
+          await abortable(window.wbAliyunCaptcha.solve(flow.task.config, v2Business, controller.signal,
+            { protocol: 'v2', silent: true, onPhase: phase }), controller.signal);
+        } else if (silent && typeof window.wbAliyunCaptcha?.solveSilently === 'function') {
+          // 其余静默场景（V3、或缺少求解器）：保持原行为，只产出一个令牌。
+          const token = await abortable(window.wbAliyunCaptcha.solveSilently(flow.task.config, controller.signal, {
+            protocol: v2 ? 'v2' : 'v3',
+            onPhase: phase,
+          }), controller.signal);
+          await submitVerifiedParam(token?.param);
+        } else if (v2 && canSolve) {
+          await abortable(window.wbAliyunCaptcha.solve(flow.task.config, v2Business, controller.signal, { protocol: 'v2', onPhase: phase }), controller.signal);
+        } else {
+          const token = await abortable(window.wbAliyunCaptcha.requestToken(flow.task.config, controller.signal, { onPhase: phase }), controller.signal);
+          await submitVerifiedParam(token?.param);
+        }
       }
       // accepted 只代表后端接收了验证结果，不代表套餐领取成功。
     } catch (error) {

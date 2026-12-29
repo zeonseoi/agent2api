@@ -124,7 +124,7 @@ my-provider-plugin/
 | `crypto.pow.v1` | 通用受控 PoW 计算服务（`crypto.pow.solve`，3.7.5 之后新增）：支持 `cap_sha256`、`sha256_prefix`、`keccak256_match`/`deepseek_hash_v1`（最大并发 4、60 秒、8,000,000 次哈希、难度上限 2,000,000） | — |
 | `login.webview-capture.v1` | 声明式桌面端内置浏览器抓登录（`wasm.json` `webview_capture`，3.7.5 之后新增）：禁止自定义脚本，仅声明 `target_origins`（须属 `origins`）、PSL 同站 `cookie_domains`、Cookie/localStorage 白名单与必填完成条件、`stable_ms`（≤ 10 秒） | `login.forms.v1` |
 | `desktop.credentials.declarative.v1` | 声明式本机客户端只读凭据源（`wasm.json` `desktop_credentials`，3.7.5 之后新增）：支持 `json_file`（可选前后缀筛选与点路径投影）、只读 `sqlite` 与 `keyring`，强制拦截敏感目录/符号链接，支持 `remote_snapshot: true` | `accounts.cas.v1`、`login.forms.v1` |
-| `verification.claim.v1` / `verification.account.v1` | 签到/领取流程交互式阿里云人机验证（V2/V3）；账号/模型请求人机验证令牌池（自动接入三端插件设置与账号设置） | `verification.account.v1` 建议配合 `accounts.cas.v1` |
+| `verification.claim.v1` / `verification.account.v1` | 签到/领取流程交互式人机验证（阿里云 V2/V3，以及 `engine: "geetest4"` + `captchaId` 的极验 V4，支持可见拖动与无人值守静默求解）；账号/模型请求人机验证令牌池（自动接入三端插件设置与账号设置） | `verification.account.v1` 建议配合 `accounts.cas.v1` |
 | `tasks.v1` / `desktop.launch.v1` | 注册插件私有周期后台任务；本地桌面/CLI 客户端凭据切换与启动（`desktop_launch`） | `desktop.launch.v1` 依赖 `accounts.cas.v1` |
 | `settings.v1` / `settings.schema.v1` | 插件设置读写与可视化设置表单 | `settings.schema.v1` 依赖 `settings.v1` |
 | `clock.v1` / `random.v1` / `locks.v1` / `state.v1` / `sessions.v1` | 时钟、安全随机数、互斥锁、插件持久化状态与短期会话 | — |
@@ -310,6 +310,12 @@ my-demo-provider-0.1.0-wasm32-unknown-unknown.zip
 ---
 
 ## 六、协议变更记录
+
+### 2026-12（3.7.7 之后）：`verification.claim.v1` 支持极验 V4（`engine: "geetest4"`）领取验证
+
+- **变更内容**：`verification.claim.v1` 的领取任务 `config` 新增 `engine: "geetest4"` 引擎，插件提供 `captchaId`（1～128 位 `[A-Za-z0-9_-]`，未提供或非法时回退默认 `e413ccd653dcac337756536bc4d32413`）；宿主桌面/网页端通过极验 V4 `product: "bind"` 滑块完成验证（支持可见人工拖动与无人值守静默求解），将 `getValidate()` 结果序列化为 `param` 回传：JSON 字符串 `{"lot_number","captcha_output","pass_token","gen_time"}`，四个字段均须非空且 ≤ 8192 字符，整个 `param` ≤ 16384 字符，禁止 `\r`/`\n`/`\0` 与控制字符（`gen_time` 为数字时转字符串）。既有 `engine: "aliyun"` 或省略 `engine` 的旧配置（`prefix` / `sceneId` / `region` / 可选 `protocol` V2/V3）行为不变。
+- **生效版本**：3.7.7 之后的首个宿主版本（配套内置 Skill `1.0.16`）；继续复用 `agent2api-wasm-sdk` 现有 `verification::lease` 接口，无新增 SDK 调用。
+- **兼容性与迁移**：既有使用阿里云配置的插件 100% 向后兼容，无需修改；插件启用 `engine: "geetest4"` 时需升级到包含本能力的宿主版本，未包含本能力的旧宿主无法完成该类验证（按无效配置/超时退回 `captcha`，不会误报成功），第三方实现可参考官方 `wasm/loomy` 集成方式。
 
 ### 2026-12（3.7.6 之后）：`pack.json` 支持 `min_app_version`、两阶段 `wasm.json` 校验与目录版本级兼容预检
 
