@@ -144,7 +144,14 @@ pub(in super::super) async fn attempt_custom(
         let direct_model = ctx.direct_model.as_ref().map(|_| model_of(ctx.body));
         let route_model = direct_model.as_deref()
             .or_else(|| ctx.routing.group.as_ref().map(|group| group.model.as_str()));
-        let inherit_default_reasoning = ctx.direct_model.is_none() && ctx.routing.group.is_some();
+        let route_binding = if ctx.direct_model.is_none() && ctx.routing.group.is_some() {
+            target
+                .account
+                .as_ref()
+                .and_then(crate::server::core::routing_groups::candidate_custom_binding)
+        } else {
+            None
+        };
         let attempt = if let Some(operation) = ctx.images {
             Box::pin(custom_forward::forward_images(
                 &service.store,
@@ -228,7 +235,7 @@ pub(in super::super) async fn attempt_custom(
                 native.map(|native| native.protocol),
                 ctx.client_headers,
                 route_model,
-                inherit_default_reasoning,
+                route_binding.as_ref(),
                 proxy.clone(),
                 system_proxy_when_unset,
                 ctx.stream,
@@ -253,11 +260,8 @@ pub(in super::super) async fn attempt_custom(
                 cap_cleared(
                     service,
                     &target,
-                    &custom_forward::cooldown_model(&provider_id, &model_of(ctx.body)),
-                    &limit_model_label(
-                        &model_of(ctx.body),
-                        &custom_forward::cooldown_model(&provider_id, &model_of(ctx.body)),
-                    ),
+                    &wire_model,
+                    &limit_model_label(&model_of(ctx.body), &wire_model),
                     &Value::Null,
                     &provider_id,
                 ).await;
@@ -277,6 +281,7 @@ pub(in super::super) async fn attempt_custom(
                 upstream::error_policy::attach(&mut error, &decision);
                 upstream::error_policy::note(ctx.telemetry, &decision, None);
                 if decision.hard_stop {
+                    ctx.telemetry.record_capture_error(&error, budget.used(), true);
                     ctx.telemetry.finish_last_attempt(Some(i64::from(error.status_code)), Some(&error.message));
                     return Err(error);
                 }
@@ -328,6 +333,7 @@ pub(in super::super) async fn attempt_custom(
                 if decision.retries() {
                     let delay = decision.retry_delay(0);
                     if budget.take_retry_for(&decision, delay) {
+                        ctx.telemetry.record_capture_error(&error, budget.used().saturating_sub(1), false);
                         ctx.telemetry.note_attempt_retry("按统一错误规则在原账号重发", Some(i64::from(error.status_code)), delay, Some(&error.message));
                         upstream::error_policy_send::sleep_or_cancel(ctx.telemetry, delay).await;
                         last_error = Some(error);
@@ -335,6 +341,7 @@ pub(in super::super) async fn attempt_custom(
                     }
                     upstream::error_policy::note(ctx.telemetry, &decision, Some("重发次数或累计等待已用尽，不缩短上游恢复时间"));
                 }
+                ctx.telemetry.record_capture_error(&error, budget.used(), budget.used() > 0);
                 // 只在终端：这条错误会作为 GatewayError 抛回入口（或由调用方的
                 // Err 分支顺延），由 `api::chat` / `api::protocol` 记进请求日志。
                 logging::console_line(

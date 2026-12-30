@@ -15,6 +15,7 @@ pub fn revision(profile: Option<&RoutingProfile>, settings: super::RoutingSettin
         "strategy": settings.strategy.as_str(),
         "sticky": settings.sticky.as_str(),
         "priority": settings.priority.as_str(),
+        "busyPolicy": settings.busy_policy.as_str(),
         "customized": customized,
     });
     format!("{:x}", Sha256::digest(value.to_string().as_bytes()))
@@ -92,6 +93,7 @@ pub fn save_workspace(
                 next.raw.insert(super::KEY_ROUTING_STICKY_SESSION_TTL_MINUTES.into(), minutes.into());
             }
             if let Some(priority) = profile.priority.take() { next.routing.priority = super::RoutingPriority::from_id(&priority); next.raw.insert(super::KEY_ROUTING_PRIORITY.into(), priority.into()); }
+            if let Some(busy_policy) = profile.busy_policy.take() { next.routing.busy_policy = super::RoutingBusyPolicy::from_id(&busy_policy); next.raw.insert(super::KEY_ROUTING_BUSY_POLICY.into(), busy_policy.into()); }
             profile.account_order.clear();
             profile.account_order_mode.clear();
         }
@@ -104,7 +106,7 @@ pub fn save_workspace(
         let tx = conn.transaction()?;
         tx.execute("INSERT INTO kv(key,value) VALUES('routingProfiles',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", rusqlite::params![serialized.to_string()])?;
         if model.is_empty() {
-            for key in [super::KEY_ROUTING_STRATEGY, super::KEY_ROUTING_STICKY, super::KEY_ROUTING_STICKY_TTL_MINUTES, super::KEY_ROUTING_STICKY_SESSION_TTL_MINUTES, super::KEY_ROUTING_PRIORITY] {
+            for key in [super::KEY_ROUTING_STRATEGY, super::KEY_ROUTING_STICKY, super::KEY_ROUTING_STICKY_TTL_MINUTES, super::KEY_ROUTING_STICKY_SESSION_TTL_MINUTES, super::KEY_ROUTING_PRIORITY, super::KEY_ROUTING_BUSY_POLICY] {
                 if let Some(value) = next.raw.get(key) { tx.execute("INSERT INTO kv(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", rusqlite::params![key, value.to_string()])?; }
             }
             crate::server::core::account_store::sql::apply_priorities(&tx, &priorities)?;

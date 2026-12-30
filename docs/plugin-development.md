@@ -150,6 +150,25 @@ Agent2API 通过三类独立沙箱插件扩展网关能力。所有插件均与�
 
 ## 五、协议与分发变更记录
 
+### 2026-12（3.7.8 之后）：`verification.claim.v1` 签到/领取人机验证扩展至全部 10 款跨端内置引擎
+
+- **变更内容**：
+  - 签到/领取人机验证通道 `verification.claim.v1`（宿主租约校验、桌面端/网页端与移动端交互）由原先仅支持阿里云 V2/V3，扩展为支持全部 **10 款跨端内置人机验证引擎**：`aliyun`、`tcaptcha`、`geetest4`、`alicom4`、`geetest`、`yidun`、`dingxiang`、`turnstile`、`recaptcha`、`hcaptcha`（无需新增 `requires`）。
+  - `request.config` 保留公共绑定字段（`enabled`、`engine`、`provider`、`accountId`、`configId`），`skipModelRequest` 改为可选布尔项，各引擎专属字段严格对齐 `login.captcha.*.v1` / `sms::Challenge` 并拒绝未知字段。
+  - `claim.verification.complete` 回传 `param`：阿里云保持原字符串，其余 9 款引擎为紧凑 JSON 字符串（如腾讯 `{"ticket":"...","randstr":"..."}`、极验四代/Alicom4 `{"lot_number":"...","captcha_output":"...","pass_token":"...","gen_time":"..."}`）。
+  - 桌面端/网页端与移动端复用 `/api/plugin-captcha/frame/{engine}` 独立承载页与弹窗会话组件（与定时任务验证共享互斥锁），并在非阿里云提交被接收后自动延展短唤醒窗口，支持签到失败或上游要求二次验证时换发新租约接续挑战。
+- **生效版本**：主程序 `3.7.8` 之后的发布版本及内置「Agent2API 插件制作」Skill（`1.0.17`）。
+- **兼容性与迁移**：**100% 向后兼容旧插件**（现有阿里云 V2/V3 与旧原生兼容路径不变）；在 `verification.claim.v1` 中使用非阿里云引擎的新插件在 `<= 3.7.8` 旧主程序上会被拒收，建议在 `pack.json` 标注 `min_app_version` 并先升级主程序。
+
+### 2026-12（3.7.7 之后）：新增 7 款高频跨端人机验证引擎与受控独立承载页
+
+- **变更内容**：
+  - **提供商插件（WASM）**：新增 7 项通用登录/短信人机验证能力：`login.captcha.tcaptcha.v1`（腾讯验证码 2.0 国内/国际版，支持可选 `aidEncrypted`）、`login.captcha.geetest4.v1`（极验行为验证四代 `gt4.js`）、`login.captcha.yidun.v1`（网易易盾）、`login.captcha.dingxiang.v1`（顶象）、`login.captcha.turnstile.v1`（Cloudflare Turnstile）、`login.captcha.recaptcha.v1`（Google reCAPTCHA v2，默认支持 `recaptcha.net` 镜像与 `google` 源切换）及 `login.captcha.hcaptcha.v1`（hCaptcha）。连同既有阿里云、极验三代、阿里号码认证共支持 **10 款人机验证引擎**；同时放宽非阿里云 `login.captcha.*.v1` 的前置依赖，允许搭配 `login.interaction.v1` 或 `login.sms.v1` 任一声明，且除极验三代外均支持作为短信初始验证（`sms.challenge`）与动态挑战。
+  - **受控宿主承载页（`/api/plugin-captcha/frame/{engine}`）**：为腾讯验证码、网易易盾、顶象、Cloudflare Turnstile、Google reCAPTCHA v2 与 hCaptcha 提供带真实 HTTP(S) 源的独立静态承载页，采用按引擎收紧的 CSP（禁止 `connect-src 'self'`）与独占 `MessageChannel` 握手，兼顾三端兼容与沙盒隔离；对强绑官网域名的站点（如 Turnstile `110200`），界面给出清晰提示并可继续通过桌面端 `login.webview-capture.v1` 兜底。
+  - **定时任务插件（JS 沙箱）**：`ctx.captcha.solve(options)` 同步扩展至全部 **10 款人机验证引擎**，桌面端、网页端、手机端全量一致支持。
+- **生效版本**：主程序 `3.7.7` 之后的发布版本、更新后的 `agent2api-wasm-sdk` 及内置「Agent2API 插件制作」Skill（`1.0.16`）。
+- **兼容性与迁移**：**100% 向后兼容旧插件**（`protocol: 1`、`abi: 1` 与既有阿里云/极验三代/Alicom4 能力与字段均不变）；采用上述 7 项新验证能力的插件在 `<= 3.7.7` 旧主程序上会被能力预检拦截并提示升级主程序，建议同时在 `pack.json` 或任务脚本头部标注对应 `min_app_version` / `minAppVersion`。
+
 ### 2026-12（3.7.6 之后）：三类插件支持 `min_app_version`、目录版本级兼容预检与两阶段清单校验
 
 - **变更内容**：
@@ -222,7 +241,7 @@ Agent2API 通过三类独立沙箱插件扩展网关能力。所有插件均与�
 ### 2026-12（3.6.6 之后）：全面开放提供商宿主能力，定时任务插件新增交互式人机验证通道
 
 - **变更内容**：
-  - **提供商插件（WASM）**：向第三方全面开放入站对话图片资源通道（`resources.inbound-images.v1`）、通用二维码登录（离线文本 / 内联图片 / 白名单 URL）、登录与短信阿里云人机验证（V2/V3）及自定义 Alicom4（`login.captcha.aliyun.v1`、`login.captcha.alicom4.v1`、`login.sms.alicom4.v1`）、账号/模型请求人机验证令牌池（`verification.account.v1`）以及受控自定义本机 OAuth 回调端口（`managed_login.custom_loopback_profiles`）；同时正式公开此前已开放的签到验证（`verification.claim.v1`，现已扩展支持阿里云 V2/V3 与 `engine: "geetest4"` 极验 V4 领取验证）、短信/设备码/回调登录、插件周期任务（`tasks.v1`）、按账号动态源（`http.account-origin.v1`）与客户端切号（`desktop.launch.v1`）能力说明。
+  - **提供商插件（WASM）**：向第三方全面开放入站对话图片资源通道（`resources.inbound-images.v1`）、通用二维码登录（离线文本 / 内联图片 / 白名单 URL）、登录与短信阿里云人机验证（V2/V3）及自定义 Alicom4（`login.captcha.aliyun.v1`、`login.captcha.alicom4.v1`、`login.sms.alicom4.v1`）、账号/模型请求人机验证令牌池（`verification.account.v1`）以及受控自定义本机 OAuth 回调端口（`managed_login.custom_loopback_profiles`）；同时正式公开此前已开放的签到验证（`verification.claim.v1`）、短信/设备码/回调登录、插件周期任务（`tasks.v1`）、按账号动态源（`http.account-origin.v1`）与客户端切号（`desktop.launch.v1`）能力说明。
   - **定时任务插件（JS 沙箱）**：头部 `permissions` 新增可选布尔字段 `"captcha": true`（默认未声明则禁用，声明安装后用户可随时在插件卡片权限开关中关闭），沙箱新增 `await ctx.captcha.solve(options)` 交互式人机验证接口（支持阿里云 V2/V3、极验、Alicom4），桌面端、网页端、手机端均原生弹窗完成验证。
 - **生效版本**：主程序 `3.6.6` 之后的发布版本、更新后的 `agent2api-wasm-sdk` 与内置「Agent2API 插件制作」Skill（`1.0.7`）。
 - **兼容性与迁移**：

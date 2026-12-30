@@ -158,6 +158,7 @@ mod shutdown;
 pub use core::runtime_capacity::{active_work_counts, ActiveWorkCounts};
 pub use shutdown::ServerHandle;
 mod panel_captcha;
+mod plugin_captcha;
 pub mod request_stats;
 mod static_files;
 pub mod trusted_proxies;
@@ -541,7 +542,9 @@ impl ServerState {
         // 必须在上面那次 `install` 之后 —— 账号库先就绪，插件才能读到记录。
         core::providers::adapter::restore_cached_catalogs();
         boot_stage::stage("预热模型目录");
-        let upstream = UpstreamService::new(store.clone(), auth.clone());
+        let drain_cutoff = tokio_util::sync::CancellationToken::new();
+        let upstream = UpstreamService::new(store.clone(), auth.clone())
+            .with_shutdown(drain_cutoff.clone());
         boot_stage::stage("初始化转发服务");
 
         // ── 定时签到与软件更新（切片 6）──────────────────────────
@@ -638,7 +641,7 @@ impl ServerState {
             advertisements: core::advertisements::AdvertisementCache::new(db.clone()),
             docs: core::docs::DocsCache::new(db.clone()),
             panel_events_stop: tokio_util::sync::CancellationToken::new(),
-            drain_cutoff: tokio_util::sync::CancellationToken::new(),
+            drain_cutoff,
             db,
             upgrade_pending: Arc::new(AtomicBool::new(upgrade_pending)),
             startup_maintenance: Arc::new(AtomicBool::new(false)),

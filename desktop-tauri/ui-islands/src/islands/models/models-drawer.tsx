@@ -21,6 +21,7 @@ import {
   cn,
 } from '@ui'
 import { t } from '../../i18n'
+import * as customSource from '../models-custom-source'
 import type { ManageModel } from '../models-custom-source'
 import type { ModelPricingSettings } from '../model-pricing'
 import { testBlockReason, type ModelTestTarget } from '../model-test-dialog'
@@ -41,6 +42,7 @@ import {
   rowEnabled,
   rowKeyOf,
   runRowAction,
+  serviceTierOf,
   shared,
   subscribe,
   toast,
@@ -193,17 +195,25 @@ function PlaySmallIcon() {
   )
 }
 
+function serviceTierLabel(value: string, compact = false): string {
+  if (value === 'priority') return t('快速 (Fast)')
+  if (value === 'ultrafast') return t('超高速 (Ultrafast)')
+  return compact ? t('不覆盖') : t('不覆盖（跟随客户端）')
+}
+
 function BindingRowCard({
   model,
   binding,
   candidates,
   allowsCustom,
+  supportsServiceTier,
   busy,
 }: {
   model: ManageModel
   binding: Binding
   candidates: string[]
   allowsCustom: boolean
+  supportsServiceTier: boolean
   busy: boolean
 }) {
   const providerId = model.provider || ''
@@ -211,6 +221,7 @@ function BindingRowCard({
   const savedLevel = levelOf(binding.alias, model.id, providerId)
   const savedMap = bindingLevelOf(binding.alias, model.id, providerId).map
   const [mapRows, setMapRows] = React.useState<ReasoningPair[]>(savedMap)
+  const savedTier = serviceTierOf(binding.alias, model.id, providerId)
   const inPreset = !savedLevel || candidates.includes(savedLevel)
   const [selectVal, setSelectVal] = React.useState(inPreset ? (savedLevel || '__none__') : CUSTOM_LEVEL)
   const [customVal, setCustomVal] = React.useState(inPreset ? '' : savedLevel)
@@ -383,6 +394,32 @@ function BindingRowCard({
           </div>
         </>
       ) : null}
+      {supportsServiceTier ? (
+        <div className='mt-2 flex flex-wrap items-center gap-2'>
+          <span className='shrink-0 text-[11.5px] text-muted-foreground'>{t('速度档位')}</span>
+          <Select
+            value={savedTier || '__none__'}
+            disabled={busy}
+            onValueChange={val => {
+              const next = String(val)
+              void runRowAction(
+                bindingKeyOf(binding.alias, model.id, providerId),
+                () => writeBinding(providerId, binding.alias, model.id, { serviceTier: next === '__none__' ? '' : next }),
+                t('✅ 已更新 {name} 的速度档位', { name: binding.alias }),
+              )
+            }}
+          >
+            <SelectTrigger className='h-7 w-[184px] text-xs'>
+              <SelectValue>{serviceTierLabel(savedTier)}</SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value='__none__'>{t('不覆盖（跟随客户端）')}</SelectItem>
+              <SelectItem value='priority'>{t('快速 (Fast)')}</SelectItem>
+              <SelectItem value='ultrafast'>{t('超高速 (Ultrafast)')}</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+      ) : null}
     </div>
   )
 }
@@ -394,9 +431,11 @@ function DrawerMappingTab({ model }: { model: ManageModel }) {
   const reasoningInfo = modelReasoning(model)
   const candidates = reasoningLevels(state.data, model)
   const allowsCustom = reasoningInfo.bindingSupported === null
+  const supportsServiceTier = customSource.isCustom(providerId) && model.effectiveProtocol === 'responses'
 
   const [newAlias, setNewAlias] = React.useState('')
   const [newLevel, setNewLevel] = React.useState('__none__')
+  const [newServiceTier, setNewServiceTier] = React.useState('__none__')
   const [customLevel, setCustomLevel] = React.useState('')
   const [newMap, setNewMap] = React.useState<ReasoningPair[]>([])
   const [saving, setSaving] = React.useState(false)
@@ -405,12 +444,14 @@ function DrawerMappingTab({ model }: { model: ManageModel }) {
   React.useEffect(() => {
     setNewAlias('')
     setNewLevel('__none__')
+    setNewServiceTier('__none__')
     setCustomLevel('')
     setNewMap([])
     setError('')
   }, [model.provider, model.id])
 
   const levelToSave = newLevel === CUSTOM_LEVEL ? customLevel.trim() : (newLevel === '__none__' ? '' : newLevel)
+  const tierToSave = supportsServiceTier && newServiceTier !== '__none__' ? newServiceTier : ''
   const duplicateError = newAlias.trim() ? addMappingError(providerId, newAlias.trim(), model.id) : ''
 
   async function addAlias(): Promise<void> {
@@ -431,17 +472,22 @@ function DrawerMappingTab({ model }: { model: ManageModel }) {
       accept(await writeBinding(providerId, wanted, model.id, {
         reasoning: map.length ? '' : levelToSave,
         reasoningMap: map.length ? map : undefined,
+        ...(supportsServiceTier ? { serviceTier: tierToSave } : {}),
         create: true,
       }))
       setNewAlias('')
       setNewLevel('__none__')
+      setNewServiceTier('__none__')
       setCustomLevel('')
       setNewMap([])
       const label = providerLabelOf(providerId)
-      const suffix = map.length
+      const levelSuffix = map.length
         ? t(' · 思考等级映射 {n} 条', { n: map.length })
         : levelToSave ? t(' · 思考等级 {level}', { level: levelToSave }) : ''
-      toast(t('✅ 已添加映射 {name} → {target}（{label}）{suffix}', { name: wanted, target: model.id, label, suffix }))
+      const tierSuffix = tierToSave ? t(' · 速度档位 {tier}', { tier: tierToSave === 'ultrafast' ? 'Ultrafast' : 'Fast' }) : ''
+      toast(t('✅ 已添加映射 {name} → {target}（{label}）{suffix}', {
+        name: wanted, target: model.id, label, suffix: `${levelSuffix}${tierSuffix}`,
+      }))
     } catch (err) {
       setError(t('保存失败：{message}', { message: errorMessage(err) }))
     } finally {
@@ -464,6 +510,7 @@ function DrawerMappingTab({ model }: { model: ManageModel }) {
               binding={binding}
               candidates={candidates}
               allowsCustom={allowsCustom}
+              supportsServiceTier={supportsServiceTier}
               busy={state.pending.has(bindingKeyOf(binding.alias, model.id, providerId))}
             />
           ))}
@@ -508,6 +555,21 @@ function DrawerMappingTab({ model }: { model: ManageModel }) {
                 </SelectContent>
               </Select>
             </Field>
+            {supportsServiceTier ? (
+              <Field className='flex-1'>
+                <FieldLabel>{t('速度档位')}</FieldLabel>
+                <Select value={newServiceTier} disabled={saving} onValueChange={v => setNewServiceTier(String(v))}>
+                  <SelectTrigger className='w-full'>
+                    <SelectValue>{serviceTierLabel(newServiceTier, true)}</SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value='__none__'>{t('不覆盖')}</SelectItem>
+                    <SelectItem value='priority'>{t('快速 (Fast)')}</SelectItem>
+                    <SelectItem value='ultrafast'>{t('超高速 (Ultrafast)')}</SelectItem>
+                  </SelectContent>
+                </Select>
+              </Field>
+            ) : null}
             <Button disabled={saving || !newAlias.trim() || Boolean(duplicateError)} onClick={() => void addAlias()}>
               {saving ? t('保存中…') : t('＋ 添加映射')}
             </Button>
@@ -531,6 +593,8 @@ function DrawerMappingTab({ model }: { model: ManageModel }) {
               {newMap.some(row => row.from.trim() || row.to.trim())
                 ? t(' · 思考等级映射 {n} 条', { n: newMap.filter(row => row.from.trim() && row.to.trim()).length })
                 : levelToSave ? ` · ${levelToSave}` : ''}
+              {levelToSave ? ` · ${levelToSave}` : ''}
+              {tierToSave ? ` · ${tierToSave === 'ultrafast' ? '⚡⚡ Ultrafast' : '⚡ Fast'}` : ''}
             </div>
           ) : null}
           {duplicateError || error ? (

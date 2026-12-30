@@ -341,7 +341,11 @@ export function cancelUsageQuery(
 
 /* ─── 动态添加账号 ───────────────────────────────────────── */
 
-import type { Alicom4Config, AliyunLoginConfig, GeetestConfig, LoginQr } from '../../../ui-shared/plugin-captcha-frames'
+import type {
+  LoginQr,
+  PluginCaptchaConfig,
+  PluginCaptchaEngine,
+} from '../../../ui-shared/plugin-captcha-frames'
 
 export type DynamicLoginPromptOption = {
   value: string
@@ -364,9 +368,7 @@ export type DynamicLoginField = {
 }
 
 export type SmsChallenge =
-  | ({ type: 'geetest' } & GeetestConfig)
-  | ({ type: 'alicom4' } & Alicom4Config)
-  | ({ type: 'aliyun' } & AliyunLoginConfig)
+  | (PluginCaptchaConfig & { type: PluginCaptchaEngine })
   | { type: 'external'; url: string }
 
 export type SmsConfig = {
@@ -379,9 +381,7 @@ export type SmsConfig = {
   codeMaxLength: number
   resendAfterSeconds: number
   expiresAfterSeconds: number
-  challenge?:
-    | { type: 'alicom4'; captchaId: string }
-    | ({ type: 'aliyun' } & AliyunLoginConfig)
+  challenge?: PluginCaptchaConfig & { type: Exclude<PluginCaptchaEngine, 'geetest'> }
 }
 
 export type DynamicLoginMethod = {
@@ -460,7 +460,7 @@ export type GenericInteractionStep = {
     optional: boolean
     options: Array<{ value: string; label: string }>
   }>
-  captcha?: GeetestConfig | Alicom4Config | AliyunLoginConfig | null
+  captcha?: PluginCaptchaConfig | null
   qr?: LoginQr | null
 }
 
@@ -898,6 +898,10 @@ export type ModelTestResponse = {
   duration_ms?: number
   firstByteMs?: number
   firstResponseMs?: number
+  ttfb_ms?: number | null
+  prompt_tokens?: number
+  completion_tokens?: number
+  total_tokens?: number
   accountId?: string
   account_id?: string
   accountName?: string
@@ -919,8 +923,13 @@ export function testModelOnline(
     model: string
     account_id?: string
     prompt?: string
+    system_prompt?: string
+    reasoning?: string
+    stream?: boolean
     size?: string
     images?: string[]
+    timeout_secs?: number
+    test_id?: string
     protocol?:
       | 'chat_completions'
       | 'responses'
@@ -935,9 +944,16 @@ export function testModelOnline(
       | 'tts'
       | 'transcription'
   },
-  signal?: AbortSignal,
+  options?: AbortSignal | { signal?: AbortSignal; apiKey?: string },
 ): Promise<ModelTestResponse> {
-  return apiCall<ModelTestResponse>('/api/models/test', { method: 'POST', body: payload, signal })
+  const signal = options instanceof AbortSignal ? options : options?.signal
+  const apiKey = options instanceof AbortSignal ? undefined : options?.apiKey
+  return apiCall<ModelTestResponse>('/api/models/test', {
+    method: 'POST',
+    body: payload,
+    signal,
+    ...(apiKey !== undefined ? { apiKey } : {}),
+  })
 }
 
 /* ─── 路由与候选队列 ─────────────────────────────────────── */
@@ -946,12 +962,14 @@ export type RouteSettings = {
   routingStrategy?: string
   routingSticky?: string
   routingPriority?: string
+  routingBusyPolicy?: string
   routingFailoverBackoff?: boolean
   routingSink?: boolean
   routingBreakerEnabled?: boolean
   routingBreakerThreshold?: number
   routingBreakerTimeoutSeconds?: number
   routingBreakerSuccessThreshold?: number
+  providerPrefixedModels?: boolean
 }
 
 export type RouteQueueEntry = {
@@ -969,6 +987,7 @@ export type RouteQueuePayload = {
   strategy?: string
   sticky?: string
   priority?: string
+  busyPolicy?: string
   model?: string | null
   lastRequestModel?: string | null
   pickedId?: string

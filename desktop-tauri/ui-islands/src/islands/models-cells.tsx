@@ -26,8 +26,7 @@ import {
   pricingSourceLabel, type PricingDisplay, usePricingDisplay,
 } from './model-pricing'
 import {
-  bindingKeyOf, bindingLevelOf, bindingsOf, enabledBindingConflicts, esc, formatTime, getSnapshot, modelLookup,
-  rowKeyOf, runRowAction, same, shared, subscribe, visibilityOf,
+  bindingKeyOf, bindingLevelOf, bindingsOf, enabledBindingConflicts, esc, formatTime, getSnapshot, modelLookup, rowKeyOf, runRowAction, same, shared, subscribe, visibilityOf, levelOf, serviceTierOf,
   writeBinding, writeRemoveMapping, type Align, type ColumnView, type Binding,
 } from './models-panel-state'
 import type { ModelDrawerTab } from './models/models-drawer'
@@ -177,6 +176,30 @@ export const ModelCell = React.memo(function ModelCell({ columns, model, selecti
           <span className='t' data-copy={alias} title={t('点击复制：{name}', { name: alias })}>{alias}</span>
           {binding.isDefault ? <span className='binding-default'>{t('默认')}</span> : null}
           {levelBadge(alias, row.id, providerId, busy)}
+          {customSource.isCustom(providerId) && row.effectiveProtocol === 'responses' ? (() => {
+            const tier = serviceTierOf(alias, row.id, providerId)
+            if (tier !== 'priority' && tier !== 'ultrafast') return null
+            const label = tier === 'ultrafast' ? '⚡⚡ Ultrafast' : '⚡ Fast'
+            return (
+              <button
+                type='button'
+                disabled={busy}
+                className={cn(
+                  'inline-flex items-center rounded px-1 py-0 text-[10px] font-semibold cursor-pointer border-0',
+                  tier === 'ultrafast'
+                    ? 'bg-amber-500/20 text-amber-600 dark:text-amber-400'
+                    : 'bg-amber-500/15 text-amber-600 dark:text-amber-400',
+                )}
+                title={t('速度档位 {tier}（点击修改）', { tier: tier === 'ultrafast' ? 'Ultrafast' : 'Fast' })}
+                onClick={event => {
+                  event.stopPropagation()
+                  onOpenDrawer(model, 'mapping')
+                }}
+              >
+                {label}
+              </button>
+            )
+          })() : null}
           {binding.isDefault ? null : (
             <Button variant='ghost' size='icon-2xs' className='text-[12px] leading-none'
               disabled={busy} title={t('删除映射 {alias}', { alias })}

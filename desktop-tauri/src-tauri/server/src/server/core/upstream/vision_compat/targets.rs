@@ -94,7 +94,11 @@ pub(super) fn resolve_all(service: &UpstreamService, ctx: &ProviderContext<'_>, 
             let member_target = VisionTarget {
                 provider: provider.to_string(),
                 model: model.to_string(),
-                reasoning: target.reasoning.clone(),
+                reasoning: if target.reasoning.is_empty() {
+                    routing_groups::candidate_reasoning_binding(account).resolve_for_body(ctx.body).unwrap_or_default()
+                } else {
+                    target.reasoning.clone()
+                },
             };
             record(resolve_in_route(service, ctx, member_target, &target.model, needs, &routing));
         }
@@ -182,7 +186,15 @@ pub(super) fn original(service: &UpstreamService, ctx: &ProviderContext<'_>, ori
     if ctx.routing.group.is_none() {
         target.reasoning = resolved_level(ctx, &target.provider, &request_model, false);
     } else {
-        target.reasoning = resolved_level(ctx, &target.provider, &target.model, true);
+        target.reasoning = if let Some(account) = original
+            .account
+            .as_ref()
+            .filter(|account| routing_groups::candidate_member_id(account).is_some())
+        {
+            routing_groups::candidate_reasoning_binding(account).resolve_for_body(ctx.body).unwrap_or_default()
+        } else {
+            resolved_level(ctx, &target.provider, &target.model, true)
+        };
     }
     let routing = ctx.routing.for_vision_target(&service.store, &target.provider, &target.model,
         ctx.key_scope, ctx.pinned_account, original.account.as_ref().map(routing_groups::attempt_key).as_deref(), None)?;
@@ -219,7 +231,11 @@ pub(super) fn reroute_targets(service: &UpstreamService, ctx: &ProviderContext<'
                 let provider = routing::provider_of(account);
                 let Some(model) = routing_groups::candidate_model(account) else { continue; };
                 if supports_images(provider, model) != Some(true) { continue; }
-                add(VisionTarget { provider: provider.to_string(), model: model.to_string(), reasoning: String::new() }, requested, true);
+                add(VisionTarget {
+                    provider: provider.to_string(),
+                    model: model.to_string(),
+                    reasoning: routing_groups::candidate_reasoning_binding(account).resolve_for_body(ctx.body).unwrap_or_default(),
+                }, requested, true);
             }
         } else {
             for provider in ctx.routing.providers(catalog::forwarding_providers(requested)) {

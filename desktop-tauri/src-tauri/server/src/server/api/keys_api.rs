@@ -1292,6 +1292,7 @@ mod tests {
                         sticky_ttl_minutes: None,
                         sticky_session_ttl_minutes: None,
                         priority: None,
+                        busy_policy: None,
                         members: vec![config::RoutingMember {
                             id: "mem-a".into(),
                             provider: prov_a.clone(),
@@ -1315,6 +1316,7 @@ mod tests {
                         sticky_ttl_minutes: None,
                         sticky_session_ttl_minutes: None,
                         priority: None,
+                        busy_policy: None,
                         members: vec![config::RoutingMember {
                             id: "mem-b".into(),
                             provider: prov_b.clone(),

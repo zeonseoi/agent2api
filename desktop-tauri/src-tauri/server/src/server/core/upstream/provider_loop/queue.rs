@@ -184,7 +184,7 @@ pub(super) async fn attempt_queue(
             return Err(last_error.unwrap_or_else(upstream::replay_guard::blocked_error));
         }
         let attempt_key = target.attempt_key().unwrap_or_default();
-        let selected_model = target.account.as_ref().and_then(crate::server::core::routing_groups::candidate_model)
+        let selected_model = target.account.as_ref().and_then(crate::server::core::routing_groups::candidate_cache_model)
             .map(str::to_string).unwrap_or_else(|| model.clone());
         budget.model = selected_model.clone();
         // ── 自定义提供商的分流（第二阶段；与下面的 is_stateful 同形状）──
@@ -230,6 +230,7 @@ pub(super) async fn attempt_queue(
                         note_context_failover(&mut context_failover_floor, &failed_target, &cooldown_keys, &error);
                         last_error = Some(error); continue 'accounts;
                     }
+                    ctx.telemetry.record_capture_error(&error, budget.used().max(tried_ids.len()), true);
                     return Err(error);
 
                 }
@@ -355,7 +356,7 @@ pub(super) async fn attempt_queue(
                         );
                         return Err(cancellation::cancelled_error());
                     }
-                    if matches!(error.code.as_deref(), Some("plugin_busy" | "gateway_busy" | "account_busy" | "plugin_resource_limit"
+                    if matches!(error.code.as_deref(), Some("plugin_busy" | "gateway_busy" | "account_busy" | "account_queue_full" | "gateway_shutting_down" | "plugin_resource_limit"
                         | "plugin_protocol_error" | "plugin_trap" | "plugin_response_started" | "web_tools_invalid_request")) {
                         upstream::error_policy_finish::forget_sticky(service, ctx, sticky, Some(&attempt_key));
                         return Err(error);
@@ -384,6 +385,7 @@ pub(super) async fn attempt_queue(
                         note_context_failover(&mut context_failover_floor, &failed_target, &cooldown_keys, &error);
                         last_error = Some(error); continue 'accounts;
                     }
+                    ctx.telemetry.record_capture_error(&error, budget.used().max(tried_ids.len()), true);
                     return Err(error);
 
                 }

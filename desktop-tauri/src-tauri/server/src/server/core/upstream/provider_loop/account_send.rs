@@ -143,15 +143,16 @@ pub(super) async fn send_for_account<'a, 'b>(
                 };
                 if ctx.direct_model.is_none() {
                     let requested = model_of(ctx.body);
-                    let candidate = target
+                    let wire = match target
                         .account
                         .as_ref()
-                        .and_then(crate::server::core::routing_groups::candidate_model);
-                    let wire = match candidate {
-                        Some(model) => crate::server::core::providers::catalog::direct_wire_target_for_provider(
-                            model,
-                            provider_id,
-                        ),
+                        .and_then(|account| {
+                            crate::server::core::routing_groups::candidate_wire_target(
+                                account,
+                                provider_id,
+                            )
+                        }) {
+                        Some(wire) => wire,
                         None => crate::server::core::providers::catalog::wire_target_for_provider(
                             &requested,
                             provider_id,
@@ -728,6 +729,7 @@ pub(super) async fn send_for_account<'a, 'b>(
                     target, &mut error, tried_ids, switches_left, switch_total, sticky) {
                     *last_error = Some(error); return Ok(None);
                 }
+                ctx.telemetry.record_capture_error(&error, budget.used().max(tried_ids.len()), true);
                 return Err(error);
 
             }

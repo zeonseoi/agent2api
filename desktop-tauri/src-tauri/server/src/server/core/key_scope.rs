@@ -582,6 +582,7 @@ mod tests {
             sticky_ttl_minutes: None,
             sticky_session_ttl_minutes: None,
             priority: None,
+            busy_policy: None,
             members: vec![
                 RoutingMember {
                     id: "m1".to_string(),

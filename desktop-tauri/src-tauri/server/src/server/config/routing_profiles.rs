@@ -43,6 +43,8 @@ pub struct RoutingProfile {
     pub sticky_session_ttl_minutes: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub busy_policy: Option<String>,
 }
 
 impl RoutingProfile {
@@ -128,6 +130,7 @@ impl RoutingProfiles {
             if let Some(minutes) = profile.sticky_ttl_minutes { settings.sticky_ttl_minutes = minutes; }
             if let Some(minutes) = profile.sticky_session_ttl_minutes { settings.sticky_session_ttl_minutes = minutes; }
             if let Some(priority) = &profile.priority { settings.priority = super::RoutingPriority::from_id(priority); }
+            if let Some(busy_policy) = &profile.busy_policy { settings.busy_policy = super::RoutingBusyPolicy::from_id(busy_policy); }
         }
         settings
     }
@@ -203,6 +206,9 @@ pub fn validate_shape(profile: &RoutingProfile) -> Result<(), String> {
     }
     if profile.priority.as_deref().is_some_and(|value| ![super::ROUTING_PRIORITY_STICKY, super::ROUTING_PRIORITY_CONSUMPTION].contains(&value)) {
         return Err("生效优先级必须为 sticky 或 consumption".to_string());
+    }
+    if profile.busy_policy.as_deref().is_some_and(|value| ![super::ROUTING_BUSY_POLICY_SWITCH, super::ROUTING_BUSY_POLICY_QUEUE_PRIMARY].contains(&value)) {
+        return Err("主力满载策略必须为 switch 或 queue_primary".to_string());
     }
     fn unique(values: &[String], max: usize, label: &str) -> Result<(), String> {
         if values.len() > max {
@@ -358,5 +364,28 @@ mod model_match_tests {
         assert_eq!(profiles.group_for_model(name).unwrap().id, "flash");
         let reread: RoutingProfiles = serde_json::from_value(serde_json::to_value(&profiles).unwrap()).unwrap();
         assert_eq!(reread.group_for_model(name).unwrap().id, "flash");
+    }
+
+    #[test]
+    fn busy_policy_validates_and_defaults_for_legacy_profiles() {
+        let legacy: RoutingProfile = serde_json::from_value(json!({
+            "providers": ["p1"]
+        })).unwrap();
+        assert!(legacy.busy_policy.is_none());
+        assert!(validate_shape(&legacy).is_ok());
+
+        let mut valid = legacy.clone();
+        valid.busy_policy = Some(super::super::ROUTING_BUSY_POLICY_QUEUE_PRIMARY.into());
+        assert!(validate_shape(&valid).is_ok());
+        assert!(serde_json::to_value(&valid).unwrap().get("busyPolicy").is_some());
+
+        let mut invalid = legacy;
+        invalid.busy_policy = Some("invalid".into());
+        assert!(validate_shape(&invalid).is_err());
+
+        let mut profiles = RoutingProfiles::default();
+        profiles.models.insert("gpt-test".into(), valid);
+        let settings = profiles.settings_for("gpt-test", super::super::RoutingSettings::default());
+        assert_eq!(settings.busy_policy, super::super::RoutingBusyPolicy::QueuePrimary);
     }
 }

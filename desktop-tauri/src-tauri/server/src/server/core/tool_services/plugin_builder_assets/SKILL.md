@@ -3,7 +3,7 @@ name: agent2api-plugin-builder
 description: "Guide for building, packaging, testing, and publishing Agent2API third-party plugins across all three sandboxed plugin types: Provider Plugins (Agent & Web standalone WASM), Scheduled Task Plugins (QuickJS-NG single-file JS), and Local Usage Collector Plugins (offline read-only WASM). Use whenever the user wants to create, modify, debug, package, or publish an Agent2API plugin, provider adapter, check-in/keep-alive task script, or local client usage collector."
 metadata:
   author: Agent2API
-  version: "1.0.16"
+  version: "1.0.17"
 ---
 
 # Agent2API Plugin Builder
@@ -108,7 +108,7 @@ Serve a static JSON file over public HTTPS (no localhost/private IPs) supporting
 - For `"local_collector"`, use `"category": "local_collector"`, `"collector": { "id", "name" }`, `"target": "wasm32-unknown-unknown"`, zero `"origins"`, valid read-only `"requires"`, and `"allowedRoots"`.
 - Optional per-release compatibility metadata (`abi`, `requires`, `minAppVersion` / `min_app_version`) may be attached on each `releases[]` item (falling back to top-level fields) so older hosts pick the highest compatible release or display an "Upgrade App" badge instead of failing download or showing a global catalog error.
 
-**Compatibility & Migration (effective after `3.7.6`, Skill `1.0.15`)**: Optional `min_app_version` / `minAppVersion` on `pack.json` / task headers and per-release `abi` / `requires` / `minAppVersion` catalog prechecks are 100% backward-compatible — existing plugins require no changes. Existing `schemaVersion: 1` custom sources continue working with no changes; legacy clients stay on provider-only `community-wasm.json` (`schemaVersion: 1`), while newer clients read `community-plugins.json` (`schemaVersion: 2`).
+**Compatibility & Migration (effective after `3.7.8`, Skill `1.0.17`)**: Expanded check-in/claim verification (`verification.claim.v1`) from Aliyun V2/V3 only to all 10 built-in cross-platform CAPTCHA engines (`aliyun`, `tcaptcha`, `geetest4`, `alicom4`, `geetest`, `yidun`, `dingxiang`, `turnstile`, `recaptcha`, `hcaptcha`), reusing `/api/plugin-captcha/frame/{engine}` and unified desktop/web/mobile dialogs with optional `skipModelRequest`, JSON-string `param` payloads for non-Aliyun engines, and dynamic re-challenge wake-up after accepted submissions. 100% backward-compatible with all existing plugins; plugins using non-Aliyun engines in `verification.claim.v1` must declare `min_app_version` and upgrade the host past `3.7.8` first. Previous `3.7.7` login/task 10-engine support and `min_app_version` prechecks remain unchanged.
 
 ### Option D: Official Reference Repositories
 - Agent providers & `agent2api-wasm-sdk`: https://github.com/ProvidersPlugin/Agent2Providers

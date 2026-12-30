@@ -22,12 +22,7 @@
   const watcherWaiters = new Set();
   const handled = new Map();
   const t = (key, params) => window.wbI18n?.t?.(key, params) || key;
-  const CAPTCHA_ID_RE = /^[\w-]{1,128}$/;
-  const CONFIG_KEYS = ['engine', 'prefix', 'sceneId', 'region', 'protocol', 'captchaId'];
   const isZcode = provider => provider === 'zcode' || provider === 'zcode-intl';
-  const engineOf = config => config?.engine === 'geetest4' ? 'geetest4' : 'aliyun';
-  const captchaApiOf = config => engineOf(config) === 'geetest4' ? window.wbGeetest4Captcha : window.wbAliyunCaptcha;
-  const hasOpenDialog = () => Boolean(document.querySelector('[data-slot="dialog-content"][data-open], [data-slot="alert-dialog-content"][data-open], [data-slot="sheet-content"][data-open]'));
   const hasExactWatcher = accountId => {
     if (!accountId) return false;
     for (const watched of watchers.values()) if (watched.accountId === accountId) return true;
@@ -119,16 +114,30 @@
     if (!current(flow) || flow.controller.signal.aborted) throw cancelled();
   }
 
+  const hasOpenDialog = () => Boolean(document.querySelector('[data-slot="dialog-content"][data-open], [data-slot="alert-dialog-content"][data-open], [data-slot="sheet-content"][data-open]'));
+
   function canVerify(task) {
     if (Date.now() < pausedUntil) return false;
-    const captcha = captchaApiOf(task?.config);
-    if (!captcha || captcha.isBusy()) return false;
-    // ── 无人值守的领取（定时签到 / 启动补签）：静默求解，不弹窗 ──────
-    // `solveSilently` 在屏幕外把滑块拖完，既不需要页面可见，也不占用户注意力。
-    if (task?.manual === false) return typeof captcha.solveSilently === 'function';
-    if (typeof captcha.requestToken !== 'function') return false;
-    // 交互式验证必须「人在场」：页面不可见就不接任务，别把滑块弹进托盘。
-    // 旧版只判了 web 平台，桌面端最小化后照样会弹。
+    const engine = task?.config?.engine || 'aliyun';
+    if (task?.manual === false) {
+      // ── 无人值守的领取（定时签到 / 启动补签）：静默求解，不弹窗 ──────
+      if (engine === 'aliyun') {
+        const captcha = window.wbAliyunCaptcha;
+        return Boolean(captcha) && captcha.isBusy?.() !== true && typeof captcha.solveSilently === 'function';
+      }
+      if (engine === 'geetest4') {
+        const captcha = window.wbGeetest4Captcha;
+        return Boolean(captcha) && captcha.isBusy?.() !== true && typeof captcha.solveSilently === 'function';
+      }
+      return false;
+    }
+    if (window.wbAliyunCaptcha?.isBusy?.() === true || window.wbClaimCaptcha?.isBusy?.() === true) return false;
+    if (engine === 'aliyun') {
+      if (typeof window.wbAliyunCaptcha?.requestToken !== 'function') return false;
+      if (document.visibilityState !== 'visible') return false;
+      return !hasOpenDialog();
+    }
+    if (typeof window.wbClaimCaptcha?.solve !== 'function') return false;
     if (document.visibilityState !== 'visible') return false;
     return !hasOpenDialog();
   }
@@ -140,43 +149,113 @@
    * 页面可见。窗口收进托盘后它恒为 false，插件那边的 `check_client_ready` 就
    * 认定「没有可用的验证码界面」，定时签到在 `prepare()` 里直接 428 落 captcha
    * 档，静默求解器一次都不会被调用。静默求解本来就不需要页面可见，所以这里
-   * 只要具备求解能力就报 ready；真正接不接仍由 `canVerify(task)` 按任务来源
-   * 决定（手动任务在隐藏窗口下依然拒绝，不会被弹到托盘）。
+   * 只要具备静默求解能力就报 ready；真正接不接仍由 `canVerify(task)` 按任务
+   * 来源决定（手动任务在隐藏窗口下依然拒绝，不会被弹到托盘）。
    */
   function canPoll() {
     if (Date.now() < pausedUntil) return false;
-    const ready = captcha => {
-      if (!captcha || captcha.isBusy()) return false;
-      if (typeof captcha.solveSilently === 'function') return true;
-      return typeof captcha.requestToken === 'function'
-        && document.visibilityState === 'visible' && !hasOpenDialog();
-    };
-    return ready(window.wbAliyunCaptcha) || ready(window.wbGeetest4Captcha);
+    if (window.wbAliyunCaptcha?.isBusy?.() === true || window.wbClaimCaptcha?.isBusy?.() === true
+      || window.wbGeetest4Captcha?.isBusy?.() === true) return false;
+    if (typeof window.wbAliyunCaptcha?.solveSilently === 'function'
+      || typeof window.wbGeetest4Captcha?.solveSilently === 'function') return true;
+    if (document.visibilityState !== 'visible' || hasOpenDialog()) return false;
+    return typeof window.wbAliyunCaptcha?.requestToken === 'function'
+      || typeof window.wbClaimCaptcha?.solve === 'function';
+  }
+
+  const ID_64_RE = /^[A-Za-z0-9_-]{1,64}$/;
+  const ID_128_RE = /^[A-Za-z0-9_-]{1,128}$/;
+  const ID_255_RE = /^[A-Za-z0-9_-]{1,255}$/;
+  const ID_256_RE = /^[A-Za-z0-9_-]{1,256}$/;
+  const compactText = (item, maxLen) => typeof item === 'string' && item.length > 0 && item.length <= maxLen && !/[\u0000-\u0020\u007f]/.test(item);
+  const COMMON_CLAIM_KEYS = new Set(['enabled', 'engine', 'provider', 'accountId', 'configId', 'skipModelRequest']);
+  const CLAIM_ENGINE_KEYS = {
+    aliyun: new Set(['prefix', 'sceneId', 'region', 'protocol']),
+    tcaptcha: new Set(['appId', 'aidEncrypted', 'region']),
+    geetest4: new Set(['captchaId', 'riskType']),
+    alicom4: new Set(['captchaId']),
+    geetest: new Set(['gt', 'challenge', 'success', 'new_captcha']),
+    yidun: new Set(['captchaId', 'mode']),
+    dingxiang: new Set(['appId', 'style']),
+    turnstile: new Set(['siteKey', 'action', 'cData']),
+    recaptcha: new Set(['siteKey', 'mirror', 'size']),
+    hcaptcha: new Set(['siteKey', 'size']),
+  };
+
+  function validateEngineConfig(engine, config) {
+    const allowed = CLAIM_ENGINE_KEYS[engine];
+    if (!allowed) return false;
+    for (const key of Object.keys(config)) {
+      if (!COMMON_CLAIM_KEYS.has(key) && !allowed.has(key)) return false;
+    }
+    if (Object.prototype.hasOwnProperty.call(config, 'skipModelRequest') && typeof config.skipModelRequest !== 'boolean') {
+      return false;
+    }
+    switch (engine) {
+      case 'aliyun':
+        return compactText(config.prefix, 256) && compactText(config.sceneId, 256) && compactText(config.region, 32)
+          && (!Object.prototype.hasOwnProperty.call(config, 'protocol') || config.protocol === 'v2' || config.protocol === 'v3');
+      case 'tcaptcha':
+        return typeof config.appId === 'string' && ID_64_RE.test(config.appId)
+          && (!Object.prototype.hasOwnProperty.call(config, 'aidEncrypted') || compactText(config.aidEncrypted, 2048))
+          && (!Object.prototype.hasOwnProperty.call(config, 'region') || config.region === 'cn' || config.region === 'global');
+      case 'geetest4':
+        return typeof config.captchaId === 'string' && ID_128_RE.test(config.captchaId)
+          && (!Object.prototype.hasOwnProperty.call(config, 'riskType')
+            || ['slide', 'word', 'icon', 'space', 'ai', 'match'].includes(config.riskType));
+      case 'alicom4':
+        return typeof config.captchaId === 'string' && ID_128_RE.test(config.captchaId);
+      case 'geetest':
+        return text(config.gt) && config.gt.length <= 128 && text(config.challenge) && config.challenge.length <= 256
+          && typeof config.success === 'boolean' && typeof config.new_captcha === 'boolean';
+      case 'yidun':
+        return typeof config.captchaId === 'string' && ID_128_RE.test(config.captchaId)
+          && (!Object.prototype.hasOwnProperty.call(config, 'mode')
+            || ['popup', 'embed', 'float', 'bind'].includes(config.mode));
+      case 'dingxiang':
+        return typeof config.appId === 'string' && ID_128_RE.test(config.appId)
+          && (!Object.prototype.hasOwnProperty.call(config, 'style')
+            || ['popup', 'embed', 'inline', 'oneclick'].includes(config.style));
+      case 'turnstile':
+        return typeof config.siteKey === 'string' && ID_256_RE.test(config.siteKey)
+          && (!Object.prototype.hasOwnProperty.call(config, 'action') || (typeof config.action === 'string' && ID_64_RE.test(config.action)))
+          && (!Object.prototype.hasOwnProperty.call(config, 'cData') || (typeof config.cData === 'string' && ID_255_RE.test(config.cData)));
+      case 'recaptcha':
+        return typeof config.siteKey === 'string' && ID_256_RE.test(config.siteKey)
+          && (!Object.prototype.hasOwnProperty.call(config, 'mirror') || config.mirror === 'recaptcha.net' || config.mirror === 'google')
+          && (!Object.prototype.hasOwnProperty.call(config, 'size') || config.size === 'normal' || config.size === 'compact');
+      case 'hcaptcha':
+        return typeof config.siteKey === 'string' && ID_256_RE.test(config.siteKey)
+          && (!Object.prototype.hasOwnProperty.call(config, 'size') || config.size === 'normal' || config.size === 'compact');
+      default:
+        return false;
+    }
+  }
+
+  function sameClaimConfig(a, b) {
+    if (!a || !b || a.engine !== b.engine) return false;
+    const keysA = Object.keys(a).sort();
+    const keysB = Object.keys(b).sort();
+    if (keysA.length !== keysB.length) return false;
+    return keysA.every((key, idx) => key === keysB[idx] && a[key] === b[key]);
   }
 
   function bindingOf(config, accountId, provider) {
-    if (!config || typeof config !== 'object' || Array.isArray(config) || config.enabled !== true) throw new Error('invalid_claim_config');
-    const has = key => Object.prototype.hasOwnProperty.call(config, key);
-    const aliyunShape = () => {
+    if (!config || typeof config !== 'object' || Array.isArray(config) || config.enabled !== true) {
+      throw new Error('invalid_claim_config');
+    }
+    if (!['engine', 'provider', 'accountId', 'configId'].some(key => Object.prototype.hasOwnProperty.call(config, key))) {
       if (![config.prefix, config.sceneId, config.region].every(text)) throw new Error('invalid_claim_config');
-      if (has('protocol') && config.protocol !== 'v2' && config.protocol !== 'v3') throw new Error('invalid_claim_config');
-    };
-    if (!['engine', 'provider', 'accountId', 'configId'].some(has)) {
-      aliyunShape();
+      if (Object.prototype.hasOwnProperty.call(config, 'protocol') && config.protocol !== 'v2' && config.protocol !== 'v3') {
+        throw new Error('invalid_claim_config');
+      }
       return null;
     }
-    if (config.provider !== provider || config.accountId !== accountId || !text(config.configId)) {
+    if (!text(config.engine) || config.provider !== provider || config.accountId !== accountId || !text(config.configId)) {
       throw new Error('invalid_claim_binding');
     }
-    if (config.engine === 'aliyun') {
-      aliyunShape();
-      return Object.freeze({ provider, accountId, configId: config.configId });
-    }
-    if (config.engine === 'geetest4') {
-      if (typeof config.captchaId !== 'string' || !CAPTCHA_ID_RE.test(config.captchaId)) throw new Error('invalid_claim_config');
-      return Object.freeze({ provider, accountId, configId: config.configId });
-    }
-    throw new Error('invalid_claim_config');
+    if (!validateEngineConfig(config.engine, config)) throw new Error('invalid_claim_config');
+    return Object.freeze({ provider, accountId, configId: config.configId });
   }
 
   function taskOf(raw, account) {
@@ -368,7 +447,7 @@
             const next = taskOf(result.task, selected);
             if (next.task.requestId !== owned.task.requestId || next.task.planId !== owned.task.planId
               || next.binding?.configId !== owned.binding?.configId
-              || CONFIG_KEYS.some(key => next.task.config[key] !== owned.task.config[key])) abort(owned, 'timeout');
+              || !sameClaimConfig(next.task.config, owned.task.config)) abort(owned, 'timeout');
             else {
               owned.deadline = Math.min(owned.deadline, startedAt + next.task.remainingMs - 750);
               if (performance.now() >= owned.deadline) abort(owned, 'timeout');
@@ -469,9 +548,18 @@
         const official = await abortable(bridge.zcodeClaimCaptchaConfig(task.accountId), controller.signal);
         requireCurrent(flow);
         if (bindingOf(official, task.accountId, task.provider)
-          || CONFIG_KEYS.slice(1, 4).some(key => official[key] !== task.config[key])) throw new Error('legacy_claim_changed');
+          || ['prefix', 'sceneId', 'region'].some(key => official[key] !== task.config[key])) throw new Error('legacy_claim_changed');
         flow.validated = true;
       }
+      const extendWake = async accepted => {
+        if (!accepted || !current(flow)) return;
+        // 提交后延展短唤醒窗口，确保上游拒绝并重发新租约挑战时能及时衔接。
+        wakeUntil = Math.max(wakeUntil, Date.now() + 15000);
+        const targetKey = accountKey({ provider: flow.task.provider, id: flow.task.accountId });
+        if (!wakeQueue.some(item => accountKey(item) === targetKey)) {
+          wakeQueue.push({ provider: flow.task.provider, id: flow.task.accountId });
+        }
+      };
       // V2 业务回调：提交验证串；被业务退回时轮询新租约，交给 SDK 在同一实例内
       // 弹二次挑战（小浣熊 1000201 即此类），交互与静默两条路径共用。
       const v2Business = async param => {
@@ -509,7 +597,7 @@
             let nextCandidate = null;
             try { nextCandidate = taskOf(nextPoll.task, currentAcc); } catch { continue; }
             if (nextCandidate.task.planId !== flow.task.planId
-              || CONFIG_KEYS.some(key => nextCandidate.task.config[key] !== flow.task.config[key])) {
+              || !sameClaimConfig(nextCandidate.task.config, flow.task.config)) {
               continue;
             }
             const nextRem = Math.min(50000, nextCandidate.task.remainingMs) - (performance.now() - pollStarted);
@@ -532,16 +620,24 @@
         return { captchaResult: true, bizResult: true };
       };
       const silent = flow.task.manual === false;
-      const engine = engineOf(flow.task.config);
-      if (engine === 'geetest4') {
-        const api = window.wbGeetest4Captcha;
-        if (!api) throw new Error('captcha_unavailable');
-        if (silent) {
+      const engine = flow.task.config.engine || 'aliyun';
+      if (engine !== 'aliyun') {
+        if (engine === 'geetest4' && silent) {
+          const api = window.wbGeetest4Captcha;
+          if (typeof api?.solveSilently !== 'function') throw new Error('captcha_unavailable');
           const token = await abortable(api.solveSilently(flow.task.config, controller.signal, { onPhase: phase }), controller.signal);
-          await submitVerifiedParam(token?.param);
+          await extendWake(await submitVerifiedParam(token?.param));
         } else {
-          const token = await abortable(api.requestToken(flow.task.config, controller.signal, { onPhase: phase }), controller.signal);
-          await submitVerifiedParam(token?.param);
+          if (typeof window.wbClaimCaptcha?.solve !== 'function') throw new Error('captcha_unavailable');
+          const token = await abortable(window.wbClaimCaptcha.solve({
+            requestId: flow.task.requestId,
+            provider: flow.task.provider,
+            providerLabel,
+            accountName: info.accountName,
+            planName: flow.task.planName,
+            config: flow.task.config,
+          }, controller.signal, { onPhase: phase }), controller.signal);
+          await extendWake(await submitVerifiedParam(token?.param));
         }
       } else {
         const v2 = flow.task.config.protocol === 'v2';
@@ -561,6 +657,7 @@
         } else if (v2 && canSolve) {
           await abortable(window.wbAliyunCaptcha.solve(flow.task.config, v2Business, controller.signal, { protocol: 'v2', onPhase: phase }), controller.signal);
         } else {
+          if (typeof window.wbAliyunCaptcha?.requestToken !== 'function') throw new Error('captcha_unavailable');
           const token = await abortable(window.wbAliyunCaptcha.requestToken(flow.task.config, controller.signal, { onPhase: phase }), controller.signal);
           await submitVerifiedParam(token?.param);
         }

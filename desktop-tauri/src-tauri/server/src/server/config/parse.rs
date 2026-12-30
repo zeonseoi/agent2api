@@ -463,6 +463,20 @@ pub(super) fn queue_from(map: &Map<String, Value>) -> QueueSettings {
             QUEUE_MIN_WAIT_SECONDS,
             QUEUE_MAX_WAIT_SECONDS,
         ),
+        account_wait_seconds: bounded_int_field(
+            map,
+            KEY_ACCOUNT_QUEUE_WAIT_SECONDS,
+            defaults.account_wait_seconds,
+            ACCOUNT_QUEUE_MIN_WAIT_SECONDS,
+            ACCOUNT_QUEUE_MAX_WAIT_SECONDS,
+        ),
+        account_max_requests: bounded_int_field(
+            map,
+            KEY_ACCOUNT_QUEUE_MAX_REQUESTS,
+            defaults.account_max_requests,
+            ACCOUNT_QUEUE_MIN_MAX_REQUESTS,
+            ACCOUNT_QUEUE_MAX_MAX_REQUESTS,
+        ),
     }
 }
 
@@ -568,6 +582,11 @@ pub(super) fn routing_from(map: &Map<String, Value>) -> RoutingSettings {
         .and_then(Value::as_str)
         .map(RoutingPriority::from_id)
         .unwrap_or(defaults.priority);
+    let busy_policy = map
+        .get(KEY_ROUTING_BUSY_POLICY)
+        .and_then(Value::as_str)
+        .map(RoutingBusyPolicy::from_id)
+        .unwrap_or(defaults.busy_policy);
     let bool_field = |key: &str, default: bool| -> bool {
         map.get(key).and_then(Value::as_bool).unwrap_or(default)
     };
@@ -589,6 +608,7 @@ pub(super) fn routing_from(map: &Map<String, Value>) -> RoutingSettings {
             ROUTING_STICKY_SESSION_TTL_MAX_MINUTES,
         ),
         priority,
+        busy_policy,
         failover_backoff: bool_field(KEY_ROUTING_FAILOVER_BACKOFF, defaults.failover_backoff),
         sink: bool_field(KEY_ROUTING_SINK, defaults.sink),
         breaker_enabled: bool_field(KEY_ROUTING_BREAKER_ENABLED, defaults.breaker_enabled),
